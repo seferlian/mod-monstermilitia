@@ -60,13 +60,46 @@ import net.minecraftforge.fml.common.registry.ForgeRegistries;
  *
  * <p>A section that is missing (a file written before that section existed) still works: the
  * vanilla item of that kind is used as a fallback. Only an existing but empty section disables the
- * equipment, which is what a server owner expects after deleting its lines.</p>
+ * equipment, which is what a server owner expects after deleting its lines. The two NTM item
+ * sections are the exception: while they are empty they are filled from the registry of the other
+ * mod, and {@code ntm_grenade_contents} is a restriction list rather than an item pool, so it is
+ * never rebuilt by a rescan.</p>
  */
 public final class EquipmentLibrary {
 
     public static final String FILE_NAME = "monstermilitia_equipment.cfg";
     private static final String CATEGORY = "equipment";
+    private static final String NTM_GRENADE_CONTENTS = "ntm_grenade_contents";
     private static final String[] EMPTY = new String[0];
+    /**
+     * Every part a universal grenade of the NTM CE can be built from. The values are enum names of
+     * that edition, not registry names; the compat validates them again and logs and skips an entry
+     * a newer NTM no longer has.
+     */
+    private static final String[] NTM_GRENADE_CONTENT_DEFAULTS = {
+            "filling:POWDER",
+            "filling:HE",
+            "filling:DEMO",
+            "filling:INC",
+            "filling:WP",
+            "filling:CLUSTER",
+            "filling:EMP",
+            "filling:PLASMA",
+            "filling:LASER",
+            "filling:CLUSTER_HEAVY",
+            "filling:NUCLEAR",
+            "filling:NUCLEAR_DEMO",
+            "filling:SCHRAB",
+            "shell:FRAG",
+            "shell:STICK",
+            "shell:TECH",
+            "shell:NUKE",
+            "fuze:S3",
+            "fuze:S7",
+            "fuze:S15",
+            "fuze:IMPACT",
+            "fuze:AIRBURST"
+    };
     private static final String[] SEPARATORS = {"_", ".", "-"};
     /** Longest tokens first, so {@code chestplate} is removed before {@code chest}. */
     private static final String[] TYPE_TOKENS = {
@@ -134,6 +167,17 @@ public final class EquipmentLibrary {
 
     private static final Map<EquipmentType, List<ItemStack>> pools =
             new EnumMap<>(EquipmentType.class);
+    /**
+     * Every item of the pool, used as the cheap first check of the pickup mechanic: a stack on the
+     * ground that is not in here is never looked at again. Rebuilt by {@link #buildPoolItems()}.
+     */
+    private static Set<Item> poolItems = Collections.emptySet();
+    /**
+     * Allowed parts of {@code hbm:grenade_universal}, read from {@code ntm_grenade_contents}. The
+     * section is not an item pool: its entries are enum names such as {@code filling:NUCLEAR}, not
+     * registry names.
+     */
+    private static final List<String> ntmGrenadeContents = new ArrayList<>();
     /** Material sets, only groups with at least two different sections are kept. */
     private static final Map<String, Map<EquipmentType, List<ItemStack>>> sets = new HashMap<>();
     /**
@@ -184,6 +228,9 @@ public final class EquipmentLibrary {
         Set<String> blacklist = parseIds(MonsterMilitiaConfig.equipmentBlacklist,
                 "equipment_blacklist");
         ConfigCategory category = configuration.getCategory(CATEGORY);
+        // This section is a user owned restriction, not a registry pool: equipment_rescan must not
+        // rebuild it and an entry the owner deleted has to stay forbidden.
+        boolean contentsCreated = readNtmGrenadeContents(configuration);
         present.clear();
         for (EquipmentType type : EquipmentType.values()) {
             Property property;
@@ -229,11 +276,13 @@ public final class EquipmentLibrary {
                             + "may be omitted (minecraft is assumed). Append :meta for a specific "
                             + "damage value. Delete a line to remove the item, empty a section to "
                             + "disable it, set equipment_rescan = true in monstermilitia.cfg to "
-                            + "rebuild this file. The ntm_guns and ntm_grenades sections are "
-                            + "refilled from the registry while they are empty.");
+                            + "rebuild this file (ntm_grenade_contents is kept as written). The "
+                            + "ntm_guns and ntm_grenades sections are refilled from the registry "
+                            + "while they are empty or were written for the other NTM edition.");
         }
-        if (generate || filled) {
-            // Only a generated file is written, an existing one keeps the comments of its owner.
+        if (generate || filled || contentsCreated) {
+            // A generated file is written completely; an existing one only when an NTM section
+            // changed, so hand written comments and entries are preserved on a normal start.
             configuration.save();
         }
         if (rescan) {
@@ -241,6 +290,7 @@ public final class EquipmentLibrary {
         }
 
         buildSets();
+        buildPoolItems();
         loaded = true;
         if (generate) {
             MonsterMilitiaMod.LOGGER.info("Monster Militia equipment pool written to {}",
@@ -290,10 +340,53 @@ public final class EquipmentLibrary {
     }
 
     /**
-     * Fills the two NTM sections while they are empty. An empty section of the compat is not a
-     * deliberate "disabled" (the other sections work that way): without guns or grenades the compat
-     * would do nothing at all, so the registry of the other mod is scanned and the ids are written
-     * into the file, where the owner can edit them like every other entry.
+     * @return the parts the militia may put into a universal grenade, read from
+     *         {@code ntm_grenade_contents}. The entries are enum names of the NTM CE
+     *         ({@code filling:HE}, {@code shell:FRAG}, {@code fuze:S3}), not registry names; an
+     *         empty list means "no randomization", not "everything is allowed".
+     */
+    public static List<String> getGrenadeContents() {
+        return Collections.unmodifiableList(ntmGrenadeContents);
+    }
+
+    /**
+     * Reads the user owned {@code ntm_grenade_contents} section. Unlike every item pool this section
+     * is never rebuilt by {@code equipment_rescan}: an owner who deletes {@code filling:NUCLEAR}
+     * wants that filling to stay forbidden. The default list is only written when the key does not
+     * exist yet, and only for the CE (the EE universal grenade has no such components).
+     *
+     * @return whether the section had to be created and the file therefore has to be written
+     */
+    private static boolean readNtmGrenadeContents(Configuration configuration) {
+        ntmGrenadeContents.clear();
+        if (NtmCompat.edition() != NtmCompat.Edition.CE) {
+            return false;
+        }
+        ConfigCategory category = configuration.getCategory(CATEGORY);
+        Property property = category.get(NTM_GRENADE_CONTENTS);
+        boolean created = false;
+        if (property == null) {
+            property = configuration.get(CATEGORY, NTM_GRENADE_CONTENTS,
+                    NTM_GRENADE_CONTENT_DEFAULTS,
+                    "Parts a mob may put into hbm:grenade_universal (NTM Community Edition). "
+                            + "One entry per line: filling:<name>, shell:<name> or fuze:<name>. "
+                            + "Delete a line to forbid that part. An empty section disables the "
+                            + "randomization and falls back to FRAG/HE/S3. This section is kept "
+                            + "as written by equipment_rescan.");
+            created = true;
+        }
+        for (String value : property.getStringList()) {
+            ntmGrenadeContents.addAll(split(value));
+        }
+        return created;
+    }
+
+    /**
+     * Fills the two NTM sections while they are empty, or when most of their ids belong to the
+     * other edition of the NTM. An empty section of the compat is not a deliberate "disabled" (the
+     * other sections work that way): without guns or grenades the compat would do nothing at all, so
+     * the registry of the other mod is scanned and the ids are written into the file, where the owner
+     * can edit them like every other entry.
      *
      * @return whether a section was filled and the file therefore has to be written
      */
@@ -309,8 +402,23 @@ public final class EquipmentLibrary {
     private static boolean fillNtmSection(Configuration configuration, EquipmentType type,
             List<String> ids, Set<String> whitelist, Set<String> blacklist) {
         Property property = configuration.getCategory(CATEGORY).get(type.getKey());
-        if (property != null && property.getStringList().length > 0) {
-            // The section already lists ids, the loop above resolved (and filtered) them already.
+        List<String> tokens = new ArrayList<>();
+        if (property != null) {
+            for (String value : property.getStringList()) {
+                tokens.addAll(split(value));
+            }
+        }
+        if (!tokens.isEmpty() && !belongsToCurrentEdition(tokens, ids)) {
+            // The owner edited the list, but it was written for the other NTM edition (a CE server
+            // switched to the EE or back): none or only a minority of its ids exist in the current
+            // registry. Rebuild it from the current edition instead of warning about every line.
+            if (ids.isEmpty()) {
+                // The NTM is not installed or has nothing this compat can use, keep the file as is.
+                return false;
+            }
+        } else if (!tokens.isEmpty()) {
+            // The section already lists ids of this edition, the loop above resolved (and filtered)
+            // them already.
             return false;
         }
         if (ids.isEmpty()) {
@@ -331,10 +439,30 @@ public final class EquipmentLibrary {
         }
         pools.put(type, pool);
         present.add(type);
-        MonsterMilitiaMod.LOGGER.info("Monster Militia equipment '{}': section was empty, "
-                + "filled with {} entr{} of the NTM compat", type.getKey(), ids.size(),
-                ids.size() == 1 ? "y" : "ies");
+        MonsterMilitiaMod.LOGGER.info("Monster Militia equipment '{}': section was empty or "
+                        + "written for another NTM edition, filled with {} entr{} of the NTM compat",
+                type.getKey(), ids.size(), ids.size() == 1 ? "y" : "ies");
         return true;
+    }
+
+    /**
+     * @return whether at least half of the entries name an item the current edition scanned. A
+     *         single hand written typo must not throw away the rest of a working list, while a list
+     *         copied from the other edition (none of its ids resolve) has to be rebuilt.
+     */
+    private static boolean belongsToCurrentEdition(List<String> tokens, List<String> ids) {
+        if (ids.isEmpty()) {
+            return true;
+        }
+        Set<String> known = new HashSet<>(ids);
+        int found = 0;
+        for (String token : tokens) {
+            ItemStack stack = parseStack(token);
+            if (stack != null && known.contains(idOf(stack))) {
+                found++;
+            }
+        }
+        return found > 0 && found * 2 >= tokens.size();
     }
 
     /** Scans every registered item once and sorts the ids of every section. */
@@ -458,16 +586,18 @@ public final class EquipmentLibrary {
 
     /**
      * Order in which an engineer tries the weapon sections: a tool first, so the engineers of a
-     * material set carry the axe or pickaxe of that set instead of its sword.
+     * material set carry the pickaxe, axe or shovel of that set instead of its sword. Engineers
+     * never take a sword or another weapon.
      */
     private static final EquipmentType[] ENGINEER_WEAPONS = {
-            EquipmentType.AXES, EquipmentType.PICKAXES, EquipmentType.SHOVELS,
-            EquipmentType.SWORDS, EquipmentType.OTHER_WEAPONS
+            EquipmentType.PICKAXES, EquipmentType.AXES, EquipmentType.SHOVELS
     };
-    /** Order in which a plain attacker tries the weapon sections. */
+    /**
+     * Order in which a plain attacker tries the weapon sections: a sword first, then any other
+     * weapon of the pool (a gun of the NTM compat is rolled separately, before the pool).
+     */
     private static final EquipmentType[] ATTACKER_WEAPONS = {
-            EquipmentType.SWORDS, EquipmentType.AXES, EquipmentType.OTHER_WEAPONS,
-            EquipmentType.PICKAXES, EquipmentType.SHOVELS
+            EquipmentType.SWORDS, EquipmentType.OTHER_WEAPONS
     };
 
     /**
@@ -601,6 +731,32 @@ public final class EquipmentLibrary {
     }
 
     /**
+     * Collects the items of every section into one set, so the pickup mechanic can skip a dropped
+     * stack with a single lookup before the (meta aware) section check runs.
+     */
+    private static void buildPoolItems() {
+        Set<Item> items = new HashSet<>();
+        for (EquipmentType type : EquipmentType.values()) {
+            List<ItemStack> pool = pools.get(type);
+            if (pool == null) {
+                continue;
+            }
+            for (int i = 0, size = pool.size(); i < size; i++) {
+                ItemStack stack = pool.get(i);
+                if (!stack.isEmpty() && stack.getItem() != null) {
+                    items.add(stack.getItem());
+                }
+            }
+        }
+        poolItems = items;
+    }
+
+    /** @return whether the item is part of the pool of any section at all */
+    public static boolean isPoolItem(ItemStack stack) {
+        return stack != null && !stack.isEmpty() && poolItems.contains(stack.getItem());
+    }
+
+    /**
      * @return the material a registry name is built around ({@code minecraft:iron_sword} becomes
      *         {@code minecraft:iron}), or {@code null} when the name does not contain a tool or
      *         armor token and the item therefore cannot join a set
@@ -644,9 +800,9 @@ public final class EquipmentLibrary {
     /**
      * Picks a material set for one mob.
      *
-     * <p>Sets that contain a weapon the mob can actually use are preferred, so an engineer gets an
-     * axe and armor of the same material instead of a sword and leather boots. Sets with armor only
-     * are used when no weapon set exists at all.</p>
+     * <p>Sets that contain a weapon the mob can actually use are preferred, so an engineer gets a
+     * pickaxe, axe or shovel and armor of the same material instead of a sword and leather boots. Sets
+     * with armor only are used when no weapon set exists at all.</p>
      *
      * @return the set key, {@code null} when the pool has no usable set
      */
@@ -675,9 +831,10 @@ public final class EquipmentLibrary {
     }
 
     /**
-     * Picks a weapon for a mob, honoring its role: an engineer prefers axes and pickaxes, every
-     * other attacker swords and axes. The rest of the order is only a fallback, so a mob still gets
-     * a tool when a modpack has no swords at all.
+     * Picks a weapon for a mob, honoring its role: an engineer takes a pickaxe, axe or shovel, every
+     * other attacker a sword or another weapon of the pool. Inside that order every section is the
+     * fallback of the previous one, so an engineer of a modpack without pickaxes still carries an axe
+     * or a shovel instead of hunting empty handed.
      *
      * @return a new stack, {@link ItemStack#EMPTY} when the pool has no weapon
      */
@@ -740,13 +897,21 @@ public final class EquipmentLibrary {
         List<ItemStack> result = new ArrayList<>();
         for (int i = 0, size = pool.size(); i < size; i++) {
             ItemStack stack = pool.get(i);
-            FluidStack contained = FluidUtil.getFluidContained(stack);
-            if (contained != null && contained.getFluid() != null
-                    && MonsterMilitiaMod.HazardFluids.contains(contained.getFluid())) {
+            if (isHazardBucket(stack)) {
                 result.add(stack);
             }
         }
         return result;
+    }
+
+    /** @return whether the stack is a bucket of a fluid listed in {@code hazard_fluids} */
+    public static boolean isHazardBucket(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        FluidStack contained = FluidUtil.getFluidContained(stack);
+        return contained != null && contained.getFluid() != null
+                && MonsterMilitiaMod.HazardFluids.contains(contained.getFluid());
     }
 
     /** @return whether the stack is a pearl of the {@code pearls} section (or a vanilla pearl) */
@@ -766,6 +931,70 @@ public final class EquipmentLibrary {
         Item item = stack.getItem();
         return (item instanceof ItemBlock && Block.getBlockFromItem(item) instanceof BlockTNT)
                 || inPool(EquipmentType.EXPLOSIVES, stack);
+    }
+
+    /**
+     * Finds the slot a dropped item belongs into for a mob of that role.
+     *
+     * <p>The rules are those of the equipment roll in {@link MilitiaEquipment}: armor goes into its
+     * armor slot, an engineer uses a tool (or, with {@code equipment_engineer_gun}, a gun) in the
+     * main hand and never touches its off hand, because that hand carries the bridge block. Every
+     * other attacker uses a weapon or a gun in the main hand and only carries in the off hand what
+     * one of its attacks really uses - a hazardous bucket, an ender pearl, a grenade, thrown TNT or
+     * a shield, in the order the roll uses them. An item of a section whose attack is switched off
+     * is dead weight in the hand of a mob and is therefore not picked up.</p>
+     *
+     * @param engineer whether the mob is an engineer
+     * @param stack    the dropped stack
+     * @return the slot to equip it into, {@code null} when the item does not fit the role
+     */
+    public static EntityEquipmentSlot pickupSlot(boolean engineer, ItemStack stack) {
+        if (!isPoolItem(stack)) {
+            return null;
+        }
+        for (EquipmentType type : EquipmentType.values()) {
+            EntityEquipmentSlot armor = type.getArmorSlot();
+            if (armor != null && inPool(type, stack)) {
+                return armor;
+            }
+        }
+        if (engineer) {
+            for (EquipmentType type : ENGINEER_WEAPONS) {
+                if (inPool(type, stack)) {
+                    return EntityEquipmentSlot.MAINHAND;
+                }
+            }
+            if (MonsterMilitiaConfig.equipmentEngineerGun && NtmCompat.isEnabled()
+                    && inPool(EquipmentType.NTM_GUNS, stack)) {
+                return EntityEquipmentSlot.MAINHAND;
+            }
+            return null;
+        }
+        if (NtmCompat.isEnabled() && inPool(EquipmentType.NTM_GUNS, stack)) {
+            return EntityEquipmentSlot.MAINHAND;
+        }
+        for (EquipmentType type : ATTACKER_WEAPONS) {
+            if (inPool(type, stack)) {
+                return EntityEquipmentSlot.MAINHAND;
+            }
+        }
+        if (MonsterMilitiaConfig.hazardBucketAttack && isHazardBucket(stack)
+                && inPool(EquipmentType.HAZARD_BUCKETS, stack)) {
+            return EntityEquipmentSlot.OFFHAND;
+        }
+        if (MonsterMilitiaConfig.enderPearlAttack && inPool(EquipmentType.PEARLS, stack)) {
+            return EntityEquipmentSlot.OFFHAND;
+        }
+        if (NtmCompat.isEnabled() && inPool(EquipmentType.NTM_GRENADES, stack)) {
+            return EntityEquipmentSlot.OFFHAND;
+        }
+        if (MonsterMilitiaConfig.thrownTntAttack && inPool(EquipmentType.EXPLOSIVES, stack)) {
+            return EntityEquipmentSlot.OFFHAND;
+        }
+        if (MonsterMilitiaConfig.shieldBlock && inPool(EquipmentType.SHIELDS, stack)) {
+            return EntityEquipmentSlot.OFFHAND;
+        }
+        return null;
     }
 
     private static ItemStack pickOrFallback(EquipmentType type, Random rand, ItemStack fallback) {

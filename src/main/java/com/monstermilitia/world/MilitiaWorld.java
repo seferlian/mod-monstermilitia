@@ -12,12 +12,14 @@ import com.monstermilitia.combat.MilitiaCombatItems;
 import com.monstermilitia.combat.MilitiaHazards;
 import com.monstermilitia.compat.ntm.NtmCompat;
 import com.monstermilitia.equipment.MilitiaEquipment;
+import com.monstermilitia.equipment.MilitiaPickup;
 import com.monstermilitia.events.MilitiaEvents;
 
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLiving;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.IRangedAttackMob;
+import net.minecraft.entity.item.EntityItem;
 import net.minecraft.entity.monster.EntityCreeper;
 import net.minecraft.entity.monster.EntityMob;
 import net.minecraft.entity.player.EntityPlayer;
@@ -89,6 +91,7 @@ public class MilitiaWorld {
     private final MilitiaDigger digger;
     private final MilitiaRetaliation retaliation;
     private final MilitiaHazards hazards;
+    private final MilitiaPickup pickup;
     private final Map<EntityLiving, MilitiaAttacker> attackerStates = new IdentityHashMap<>();
     private final TargetIndex targetIndex = new TargetIndex();
     private final List<EntityLivingBase> searchScratch = new ArrayList<>();
@@ -123,6 +126,7 @@ public class MilitiaWorld {
         this.digger = new MilitiaDigger(this);
         this.retaliation = new MilitiaRetaliation(this);
         this.hazards = new MilitiaHazards(world);
+        this.pickup = new MilitiaPickup(world);
         // The fallback probe finder has to walk and swim like the vanilla ground navigator that
         // nearly every attacker uses.
         this.probeProcessor.setCanEnterDoors(true);
@@ -187,6 +191,9 @@ public class MilitiaWorld {
 
         boolean wasActive = this.active;
         this.active = MonsterMilitiaConfig.isActiveNow(this.world);
+        // Picking up gear has its own mode instead of following the schedule: ALWAYS has to work
+        // while the militia sleeps, so the pickup is ticked before the inactive return below.
+        this.pickup.tick(this.active);
         if (!this.active) {
             if (wasActive) {
                 // The active time is over: the mobs go back to their vanilla AI.
@@ -392,9 +399,9 @@ public class MilitiaWorld {
         boolean hot = isHot(state, now);
 
         // kill_mobs_daytime = false is handled by MilitiaEvents#onLivingUpdate, which also clears
-        // the vanilla sun burn of zombies and skeletons.
+        // the vanilla sun burn of zombies and skeletons. A helmet protects the mob either way.
         if (this.isDay && MonsterMilitiaConfig.killMobsDaytime && !mob.isNoDespawnRequired()
-                && now >= state.nextBurn) {
+                && !MilitiaEquipment.hasHelmet(mob) && now >= state.nextBurn) {
             state.nextBurn = now + MonsterMilitiaConfig.burnInterval;
             int light = this.world.getLightFor(EnumSkyBlock.SKY, mob.getPosition());
             if (light > 11) {
@@ -1098,10 +1105,16 @@ public class MilitiaWorld {
     }
 
     private void handleEntity(Entity entity) {
-        if (!MonsterMilitiaConfig.isModEnabled()) {
+        if (entity == null || entity.world != this.world || entity instanceof EntityPlayer) {
             return;
         }
-        if (entity == null || entity.world != this.world || entity instanceof EntityPlayer) {
+        // A dropped item is remembered independently of enable_mod: a stack that fell on the ground
+        // while the mod was off is already known after /militia on, without a new join event.
+        if (entity instanceof EntityItem) {
+            this.pickup.watch(entity);
+            return;
+        }
+        if (!MonsterMilitiaConfig.isModEnabled()) {
             return;
         }
         if (entity instanceof EntityLiving && MonsterMilitiaMod.isIncludedAttacker(entity)) {
@@ -1114,6 +1127,7 @@ public class MilitiaWorld {
     }
 
     private void dropEntity(Entity entity) {
+        this.pickup.forget(entity);
         if (entity instanceof EntityLiving) {
             this.retaliation.remove((EntityLiving) entity);
         }
@@ -1185,6 +1199,7 @@ public class MilitiaWorld {
         Arrays.fill(this.nearestTargets, null);
         this.digger.clear();
         this.retaliation.clear();
+        this.pickup.clear();
         this.ticks = 0;
         this.worldTicks = 0;
         this.active = false;

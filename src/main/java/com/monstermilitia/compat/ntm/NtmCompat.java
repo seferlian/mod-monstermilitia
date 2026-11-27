@@ -31,7 +31,8 @@ import net.minecraftforge.fml.common.Loader;
  * <p>Nothing is handed out or fired while the {@code ntm_guns} and {@code ntm_grenades} sections of
  * {@code monstermilitia_equipment.cfg} are empty. The equipment pool fills both sections from the
  * registry of the other mod while they are empty, after that the owner can trim or extend them like
- * every other entry of that file.</p>
+ * every other entry of that file. A list written for the other edition is rebuilt from the current
+ * registry automatically; the {@code ntm_grenade_contents} restriction list is never rebuilt.</p>
  */
 public final class NtmCompat {
 

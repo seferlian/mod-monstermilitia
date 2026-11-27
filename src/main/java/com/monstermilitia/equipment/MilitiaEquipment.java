@@ -3,10 +3,13 @@ package com.monstermilitia.equipment;
 import java.util.Random;
 
 import com.monstermilitia.MonsterMilitiaConfig;
+import com.monstermilitia.MonsterMilitiaMod;
 import com.monstermilitia.compat.ntm.NtmCompat;
 import com.monstermilitia.world.MilitiaAttacker;
 
 import net.minecraft.entity.EntityLiving;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.item.EntityItem;
 import net.minecraft.entity.monster.EntityCreeper;
 import net.minecraft.inventory.EntityEquipmentSlot;
 import net.minecraft.item.ItemStack;
@@ -32,6 +35,10 @@ import net.minecraft.nbt.NBTTagCompound;
  * weapon, {@code equipment_chance} for the armor and {@code equipment_offhand_chance} for the off
  * hand item. A mob that fails one of them still gets the other two, so a low chance for the armor
  * never leaves an attacker unarmed or empty handed.</p>
+ *
+ * <p>Gear that already lies on the ground is not rolled: a mob that walks over a dropped item of the
+ * pool equips it through {@link #pickUp(EntityLiving, EntityItem)}, which follows the same role
+ * rules and only fills empty slots.</p>
  */
 public final class MilitiaEquipment {
 
@@ -93,6 +100,14 @@ public final class MilitiaEquipment {
     }
 
     /**
+     * @return whether the mob wears an item in its head slot. A helmet is the sun protection of the
+     *         militia: such a mob never burns in daylight, independent of {@code kill_mobs_daytime}.
+     */
+    public static boolean hasHelmet(EntityLivingBase mob) {
+        return mob != null && !mob.getItemStackFromSlot(EntityEquipmentSlot.HEAD).isEmpty();
+    }
+
+    /**
      * Rolls the gear of a mob, every kind on its own chance: the weapon
      * ({@code equipment_weapon_chance}), the armor ({@code equipment_chance}) and the off hand item
      * ({@code equipment_offhand_chance}). Independent rolls are what makes a high chance of one kind
@@ -130,6 +145,9 @@ public final class MilitiaEquipment {
      * {@code equipment_chance}: a gun of the NTM compat first (its chance is a share of the armed
      * mobs), the pool of the role as the fallback. Only an empty main hand is filled, so a skeleton
      * keeps its bow.
+     *
+     * <p>Engineers only roll the gun when {@code equipment_engineer_gun} is on and otherwise keep
+     * the pickaxe, axe or shovel of their role.</p>
      */
     private static void equipWeapon(EntityLiving mob, boolean builder, Random rand, String set) {
         if (!mob.getItemStackFromSlot(EntityEquipmentSlot.MAINHAND).isEmpty()
@@ -138,7 +156,8 @@ public final class MilitiaEquipment {
         }
         // A gun takes the weapon slot of the mob, the sword of the pool is only the fallback for a
         // mob that did not get one.
-        if (NtmCompat.isEnabled() && chance(rand, MonsterMilitiaConfig.equipmentNtmGunChance)) {
+        if (NtmCompat.isEnabled() && (!builder || MonsterMilitiaConfig.equipmentEngineerGun)
+                && chance(rand, MonsterMilitiaConfig.equipmentNtmGunChance)) {
             equip(mob, EntityEquipmentSlot.MAINHAND, NtmCompat.pickGun(rand));
         }
         if (mob.getItemStackFromSlot(EntityEquipmentSlot.MAINHAND).isEmpty()) {
@@ -234,5 +253,36 @@ public final class MilitiaEquipment {
         }
         mob.setItemStackToSlot(slot, stack);
         mob.setDropChance(slot, MonsterMilitiaConfig.equipmentDropChance);
+    }
+
+    /**
+     * Takes a dropped item of the militia equipment and puts it into the empty slot it belongs to.
+     *
+     * <p>Unlike {@link #equipOnce(EntityLiving, MilitiaAttacker, Random)} this runs while the mob is
+     * already registered, so the role is read from the mob instead of a state: the engineer roll is
+     * derived from the UUID of the mob and never changes. The whole stack is taken at once (a gun
+     * keeps its magazine, a stack of pearls stays a stack) and behaves exactly like issued gear: it
+     * gets {@code equipment_drop_chance} and is used up according to
+     * {@code infinite_combat_items}.</p>
+     *
+     * @return whether the item was picked up
+     */
+    public static boolean pickUp(EntityLiving mob, EntityItem drop) {
+        if (mob == null || drop == null || mob.isDead || drop.isDead || mob.world == null
+                || mob.world.isRemote || mob.world != drop.world || mob instanceof EntityCreeper) {
+            return false;
+        }
+        ItemStack ground = drop.getItem();
+        if (ground.isEmpty()) {
+            return false;
+        }
+        EntityEquipmentSlot slot = EquipmentLibrary.pickupSlot(
+                MonsterMilitiaMod.isEngineer(mob), ground);
+        if (slot == null || !mob.getItemStackFromSlot(slot).isEmpty()) {
+            return false;
+        }
+        equip(mob, slot, ground);
+        drop.setDead();
+        return true;
     }
 }

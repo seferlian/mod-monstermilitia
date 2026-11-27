@@ -6,6 +6,7 @@ import java.util.List;
 import com.monstermilitia.MonsterMilitiaConfig;
 import com.monstermilitia.MonsterMilitiaMod;
 import com.monstermilitia.combat.MilitiaCombatItems;
+import com.monstermilitia.equipment.MilitiaEquipment;
 import com.monstermilitia.world.MilitiaWorld;
 import com.monstermilitia.world.MilitiaAttacker;
 
@@ -391,7 +392,8 @@ public class MilitiaEvents {
     }
 
     /**
-     * Keeps the militia mobs alive in daylight when {@code kill_mobs_daytime} is off.
+     * Keeps the militia mobs alive in daylight when {@code kill_mobs_daytime} is off, and keeps a
+     * mob that wears a helmet alive even when it is on.
      *
      * <p>The mod only adds its own burn damage (see {@code MilitiaWorld}), but zombies and
      * skeletons also set themselves on fire in vanilla: the call happens in their
@@ -403,13 +405,18 @@ public class MilitiaEvents {
      */
     @SubscribeEvent
     public void onLivingUpdate(LivingUpdateEvent event) {
-        if (MonsterMilitiaConfig.killMobsDaytime || !MonsterMilitiaConfig.isModEnabled()) {
+        if (!MonsterMilitiaConfig.isModEnabled()) {
             return;
         }
         EntityLivingBase entity = event.getEntityLiving();
         World world = entity.world;
         if (world == null || world.isRemote || !entity.isBurning()
                 || !MonsterMilitiaMod.isIncludedAttacker(entity)) {
+            return;
+        }
+        // A helmet is the sun protection of the militia: it works with kill_mobs_daytime on as
+        // well, so an equipped horde can hunt through the day without burning away.
+        if (MonsterMilitiaConfig.killMobsDaytime && !MilitiaEquipment.hasHelmet(entity)) {
             return;
         }
         // Same test as the vanilla sun burn, so a mob in the shade or under a roof is left alone.

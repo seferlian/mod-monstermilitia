@@ -27,6 +27,8 @@ public final class MonsterMilitiaConfig {
 
     private static final String CATEGORY = Configuration.CATEGORY_GENERAL;
     private static final String[] MILITIA_MODES = {"ALWAYS", "NEVER"};
+    /** Values of the {@code equipment_pickup} option, see {@link EquipmentPickupMode}. */
+    private static final String[] PICKUP_MODES = {"ALWAYS", "ACTIVE", "NEVER"};
     private static final String[] BLOCK_LIST_MODES = {"BLACKLIST", "WHITELIST"};
     private static final String BUILDER_LIST_COMMENT = "Engineers: attackers allowed to dig "
             + "through blocks and place bridge blocks (empty = nobody digs or builds; how many of "
@@ -37,7 +39,7 @@ public final class MonsterMilitiaConfig {
      * Current revision of {@code monstermilitia.cfg}. Bumped whenever a default changed in a way that
      * needs a one time migration of existing files.
      */
-    private static final int CONFIG_REVISION = 2;
+    private static final int CONFIG_REVISION = 3;
 
     /** Entities handled by the militia; {@code #} entries also match subclasses. */
     public static final String[] DEFAULT_INCLUDED_ATTACKERS = {
@@ -77,6 +79,14 @@ public final class MonsterMilitiaConfig {
     /** Fluids an attacker may spill on its target with a bucket (registry names). */
     public static final String[] DEFAULT_HAZARDOUS_FLUIDS = {
             "minecraft:lava"
+    };
+    /**
+     * Blocks engineers bridge with by default. Glass instead of wooden planks keeps expensive
+     * oredicted planks (for example the rare wood of a tech mod) out of the default bridge; the
+     * list is still editable and an emptied list falls back to random planks again.
+     */
+    public static final String[] DEFAULT_BRIDGE_BLOCKS = {
+            "minecraft:glass"
     };
     /**
      * Blocks the militia must never destroy or replace.
@@ -181,6 +191,11 @@ public final class MonsterMilitiaConfig {
     public static double retaliationAttackRange = 2.0D;
     /** Ticks between two hits of a retaliating mob. */
     public static int retaliationAttackInterval = 20;
+    /**
+     * Radius (in blocks) around a hit mob in which mobs of the same type join the fight. The whole
+     * herd retaliates once one of them is hit; {@code 0} limits retaliation to the hit mob itself.
+     */
+    public static double retaliationGroupRadius = 16.0D;
 
     /**
      * Shield behaviour of attackers that spawn with one. A blocking mob blocks any hit that comes
@@ -292,7 +307,7 @@ public final class MonsterMilitiaConfig {
     public static String[] protectedBlocks = DEFAULT_PROTECTED_BLOCKS.clone();
     /** {@code protected_blocks_mode}: {@code true} = WHITELIST, {@code false} = BLACKLIST. */
     public static volatile boolean protectedBlocksWhitelist = false;
-    public static String[] bridgeBlocks = new String[0];
+    public static String[] bridgeBlocks = DEFAULT_BRIDGE_BLOCKS.clone();
 
     /**
      * Equipment issued by the mod when an attacker is registered. The pool of items itself lives in
@@ -304,12 +319,12 @@ public final class MonsterMilitiaConfig {
      * Chance that a newly registered attacker rolls armor in its empty armor slots. Rolled on its
      * own: the weapon and the off hand item have their own chances and never take this roll.
      */
-    public static float equipmentChance = 0.35F;
+    public static float equipmentChance = 0.6F;
     /**
      * Chance for a weapon in the main hand, rolled for every registered attacker on its own. The off
      * hand item never competes with it, {@code 1.0} arms the whole militia.
      */
-    public static float equipmentWeaponChance = 0.35F;
+    public static float equipmentWeaponChance = 0.5F;
     /**
      * Chance that a non-engineer rolls its off hand at all, rolled on its own and before the item
      * chances of that hand. An engineer keeps the hand for its bridge block.
@@ -329,15 +344,21 @@ public final class MonsterMilitiaConfig {
     public static float equipmentTntChance = 0.10F;
     /**
      * Chance for a gun of the {@code ntm_guns} section of {@code monstermilitia_equipment.cfg} in the
-     * main hand, rolled before the weapon pool of that file (needs {@code ntm_compat}).
+     * main hand, rolled before the weapon pool of that file (needs {@code ntm_compat}). Engineers
+     * only roll it when {@code equipment_engineer_gun} is on, every other attacker always does.
      */
-    public static float equipmentNtmGunChance = 0.25F;
+    public static float equipmentNtmGunChance = 0.5F;
     /** Chance for a grenade of the {@code ntm_grenades} section in the off hand, after the pearl. */
     public static float equipmentNtmGrenadeChance = 0.25F;
     /** Drop chance of every item the mod issued ({@code 0} = never, {@code 1} = always). */
-    public static float equipmentDropChance = 0.05F;
+    public static float equipmentDropChance = 0.0F;
     /** Builders carry their bridge block in the off hand. */
     public static boolean equipmentBuilderBlock = true;
+    /**
+     * Engineers may roll a gun of {@code ntm_guns} instead of their tool. Off by default: an
+     * engineer keeps its pickaxe, axe or shovel, only ordinary attackers carry firearms.
+     */
+    public static boolean equipmentEngineerGun = false;
     /** Prefer complete material sets (iron sword plus iron armor) from the equipment pool. */
     public static boolean equipmentSets = true;
     /**
@@ -349,9 +370,18 @@ public final class MonsterMilitiaConfig {
     public static String[] equipmentBlacklist = new String[0];
     /** Regenerate {@code monstermilitia_equipment.cfg} from the registry on the next load. */
     public static boolean equipmentRescan = false;
+    /**
+     * Whether attackers and engineers pick up items of {@code monstermilitia_equipment.cfg} that lie
+     * on the ground and put them into an empty slot that fits them: {@code ALWAYS} works even
+     * outside the active time (only {@code enable_mod} has to be on), {@code ACTIVE} only while the
+     * militia is active, {@code NEVER} disables the mechanic. Parsed into {@link #pickupMode}.
+     */
+    public static String equipmentPickup = "ACTIVE";
 
     private static Configuration configuration;
     private static volatile Schedule schedule = Schedule.always();
+    /** Parsed {@link #equipmentPickup}, refreshed by {@link #sync()}. */
+    private static volatile EquipmentPickupMode pickupMode = EquipmentPickupMode.ACTIVE;
     private static volatile long configVersion;
     /** Set when an outdated key was dropped, so the next save rewrites the file even if nothing else changed. */
     private static boolean configDirty;
@@ -444,6 +474,10 @@ public final class MonsterMilitiaConfig {
                 "Distance (in blocks) at which a retaliating mob hits the player");
         retaliationAttackInterval = configuration.getInt("retaliation_attack_interval", CATEGORY,
                 retaliationAttackInterval, 5, 200, "Ticks between two hits of a retaliating mob");
+        retaliationGroupRadius = configuration.getFloat("retaliation_group_radius", CATEGORY,
+                (float) retaliationGroupRadius, 0.0F, 64.0F,
+                "Radius (in blocks) in which mobs of the same type join the fight when one of them "
+                        + "is hit (0 = only the hit mob retaliates)");
 
         shieldBlock = configuration.getBoolean("shield_block", CATEGORY, shieldBlock,
                 "Attackers that spawn with a shield raise it and block hits from the front; the "
@@ -595,7 +629,8 @@ public final class MonsterMilitiaConfig {
                 CATEGORY, protectedBlocksWhitelist ? "WHITELIST" : "BLACKLIST",
                 "BLACKLIST = the blocks of protected_blocks are never touched, "
                         + "WHITELIST = only those blocks may be destroyed or replaced", BLOCK_LIST_MODES));
-        bridgeBlocks = configuration.getStringList("bridge_blocks", CATEGORY, new String[0],
+        bridgeBlocks = configuration.getStringList("bridge_blocks", CATEGORY,
+                DEFAULT_BRIDGE_BLOCKS.clone(),
                 "Blocks used for bridges; every engineer picks its own block from the list "
                         + "(empty = random wooden plank)");
 
@@ -607,6 +642,11 @@ public final class MonsterMilitiaConfig {
         // Revision 2: digging and building are one "engineer" role now. The old included_diggers
         // list is merged into included_builders and the outdated key is dropped from the file, so
         // every mob that dug before keeps doing it (and starts bridging as well).
+        //
+        // Revision 3: the default equipment chances were raised, issued items never drop by
+        // default and engineers bridge with glass instead of random (possibly expensive) planks.
+        // Only a value that still holds the old default is rewritten, a chance the owner changed
+        // by hand survives the migration.
         int revision = configuration.getInt("config_revision", CATEGORY, 0, 0, Integer.MAX_VALUE,
                 REVISION_COMMENT);
         if (revision < CONFIG_REVISION) {
@@ -633,6 +673,20 @@ public final class MonsterMilitiaConfig {
                                     + "into included_builders (digging and building are one role "
                                     + "now): {}", Arrays.toString(includedBuilders));
                 }
+            }
+            if (revision < 3) {
+                Property bridges = generalCategory.get("bridge_blocks");
+                if (bridges != null && bridges.getStringList().length == 0) {
+                    bridgeBlocks = DEFAULT_BRIDGE_BLOCKS.clone();
+                    bridges.set(bridgeBlocks);
+                    MonsterMilitiaMod.LOGGER.info("Monster Militia: bridge_blocks was empty in an "
+                                    + "old config, using the new default {}",
+                            Arrays.toString(bridgeBlocks));
+                }
+                migrateDefault(generalCategory.get("equipment_chance"), 0.35D, 0.6D);
+                migrateDefault(generalCategory.get("equipment_weapon_chance"), 0.35D, 0.5D);
+                migrateDefault(generalCategory.get("equipment_ntm_gun_chance"), 0.25D, 0.5D);
+                migrateDefault(generalCategory.get("equipment_drop_chance"), 0.05D, 0.0D);
             }
             Property revisionProperty = generalCategory.get("config_revision");
             if (revisionProperty != null) {
@@ -685,7 +739,8 @@ public final class MonsterMilitiaConfig {
         equipmentNtmGunChance = configuration.getFloat("equipment_ntm_gun_chance", CATEGORY,
                 equipmentNtmGunChance, 0.0F, 1.0F,
                 "Chance for a gun of the ntm_guns section of the equipment file in the main hand, "
-                        + "rolled before the normal weapon pool (needs ntm_compat)");
+                        + "rolled before the normal weapon pool (needs ntm_compat; engineers only "
+                        + "roll it with equipment_engineer_gun)");
         equipmentNtmGrenadeChance = configuration.getFloat("equipment_ntm_grenade_chance", CATEGORY,
                 equipmentNtmGrenadeChance, 0.0F, 1.0F,
                 "Chance for a grenade of the ntm_grenades section of the equipment file in the off "
@@ -697,6 +752,11 @@ public final class MonsterMilitiaConfig {
         equipmentBuilderBlock = configuration.getBoolean("equipment_builder_block", CATEGORY,
                 equipmentBuilderBlock,
                 "Builders carry their bridge block in the off hand (independent of equipment_chance)");
+        equipmentEngineerGun = configuration.getBoolean("equipment_engineer_gun", CATEGORY,
+                equipmentEngineerGun,
+                "Engineers may roll a gun of ntm_guns instead of their tool (needs ntm_compat and "
+                        + "equipment_ntm_gun_chance; false keeps every engineer with a pickaxe, axe "
+                        + "or shovel)");
         equipmentSets = configuration.getBoolean("equipment_sets", CATEGORY, equipmentSets,
                 "Prefer complete material sets (an iron sword plus iron armor instead of a random "
                         + "mix of all materials)");
@@ -711,6 +771,13 @@ public final class MonsterMilitiaConfig {
         equipmentRescan = configuration.getBoolean("equipment_rescan", CATEGORY, equipmentRescan,
                 "Regenerate config/monstermilitia_equipment.cfg from every registered item; the key "
                         + "is reset to false after the file was written");
+        equipmentPickup = configuration.getString("equipment_pickup", CATEGORY, equipmentPickup,
+                "Whether attackers and engineers pick up items of monstermilitia_equipment.cfg that "
+                        + "lie on the ground and put them into an empty slot that fits them: ALWAYS "
+                        + "= even outside the active time (only enable_mod has to be on), ACTIVE = "
+                        + "only while the militia is active, NEVER = never",
+                PICKUP_MODES);
+        pickupMode = EquipmentPickupMode.fromString("equipment_pickup", equipmentPickup);
 
         schedule = Schedule.parse(
                 configuration.getStringList("active_days", CATEGORY, new String[0],
@@ -736,6 +803,19 @@ public final class MonsterMilitiaConfig {
     /** @return whether the mod is globally enabled, see {@code /militia on|off} */
     public static boolean isModEnabled() {
         return enableMod;
+    }
+
+    /**
+     * Central switch of the pickup mechanic: {@code NEVER}, and {@code ACTIVE} outside the active
+     * time, keep the mobs from picking anything up. {@code ALWAYS} only needs
+     * {@link #isModEnabled()}.
+     *
+     * @param active whether the militia is active in that world right now, see
+     *               {@link #isActiveNow(World)}
+     * @return whether a mob of the militia may pick up dropped equipment
+     */
+    public static boolean isEquipmentPickupAllowed(boolean active) {
+        return enableMod && pickupMode.isAllowed(active);
     }
 
     /**
@@ -835,6 +915,16 @@ public final class MonsterMilitiaConfig {
     private static void setBuilderList(String[] values) {
         configuration.get(CATEGORY, "included_builders", DEFAULT_INCLUDED_BUILDERS.clone(),
                 BUILDER_LIST_COMMENT).set(values);
+    }
+
+    /**
+     * Rewrites a numeric key of an old config when it still holds the old default. A value the
+     * owner changed by hand is left alone, so a migration never overrides a custom setting.
+     */
+    private static void migrateDefault(Property property, double oldDefault, double newDefault) {
+        if (property != null && Math.abs(property.getDouble() - oldDefault) < 1.0E-6D) {
+            property.set(newDefault);
+        }
     }
 
     /** Adds the entries of a raw config list to {@code target}, splitting comma separated lines. */

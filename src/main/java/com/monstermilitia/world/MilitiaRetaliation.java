@@ -51,6 +51,10 @@ import net.minecraft.util.EnumHand;
  *
  * <p>Retaliation is independent of the militia schedule: a bear that is punched at noon fights
  * back even when the militia is asleep.</p>
+ *
+ * <p>Hitting one mob alerts its herd: every mob of the same type within
+ * {@code retaliation_group_radius} joins the fight, so a player who punches one cow of a meadow
+ * gets the whole herd on their back instead of a single angry cow.</p>
  */
 public class MilitiaRetaliation {
 
@@ -100,19 +104,61 @@ public class MilitiaRetaliation {
             return;
         }
         long now = victim.world.getTotalWorldTime();
-        Retaliation state = this.states.get(victim);
+        startRetaliation(victim, attacker, now);
+        alertNeighbours(victim, attacker, now);
+    }
+
+    /** Records the intent of one mob, stores its attacker and sets it as the attack target. */
+    private void startRetaliation(EntityCreature mob, EntityPlayer attacker, long now) {
+        Retaliation state = this.states.get(mob);
         if (state == null) {
-            state = new Retaliation((EntityCreature) victim);
-            this.states.put((EntityLiving) victim, state);
+            state = new Retaliation(mob);
+            this.states.put(mob, state);
         }
         state.attacker = attacker;
         state.endTick = now + MonsterMilitiaConfig.retaliationTimeout;
-        if (victim.getAttackTarget() != attacker) {
-            victim.setAttackTarget(attacker);
+        if (mob.getAttackTarget() != attacker) {
+            mob.setAttackTarget(attacker);
         }
         if (MonsterMilitiaConfig.debug) {
             MonsterMilitiaMod.LOGGER.debug("{} will retaliate against {}",
-                    victim.getName(), attacker.getName());
+                    mob.getName(), attacker.getName());
+        }
+    }
+
+    /**
+     * Lets the herd fight back: every mob of the same type around the victim joins the retaliation
+     * within {@code retaliation_group_radius}. Only mobs the config actually allows to retaliate
+     * are alerted, and a pet never turns against its own owner.
+     */
+    private void alertNeighbours(EntityCreature victim, EntityPlayer attacker, long now) {
+        double radius = MonsterMilitiaConfig.retaliationGroupRadius;
+        if (radius <= 0.0D) {
+            return;
+        }
+        List<EntityLivingBase> neighbours = victim.world.getEntitiesWithinAABB(
+                EntityLivingBase.class, victim.getEntityBoundingBox().grow(radius));
+        int joined = 0;
+        for (int i = 0, size = neighbours.size(); i < size; i++) {
+            EntityLivingBase neighbour = neighbours.get(i);
+            if (neighbour == victim || neighbour.getClass() != victim.getClass()
+                    || !(neighbour instanceof EntityCreature)) {
+                continue;
+            }
+            EntityCreature ally = (EntityCreature) neighbour;
+            if (!ally.isEntityAlive() || ally.world != this.militiaWorld.getWorld()
+                    || !MonsterMilitiaMod.isRetaliatingAttacker(ally)) {
+                continue;
+            }
+            if (ally instanceof EntityTameable && ((EntityTameable) ally).isOwner(attacker)) {
+                continue;
+            }
+            startRetaliation(ally, attacker, now);
+            joined++;
+        }
+        if (joined > 0 && MonsterMilitiaConfig.debug) {
+            MonsterMilitiaMod.LOGGER.debug("{} neighbour(s) of {} join the retaliation against {}",
+                    joined, victim.getName(), attacker.getName());
         }
     }
 

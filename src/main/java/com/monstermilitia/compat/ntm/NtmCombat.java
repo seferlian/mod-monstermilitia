@@ -2,6 +2,7 @@ package com.monstermilitia.compat.ntm;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Random;
 import java.util.Set;
 import java.util.function.BiConsumer;
 
@@ -17,6 +18,9 @@ import com.hbm.items.weapon.sedna.ItemGunBaseNT.GunState;
 import com.hbm.items.weapon.sedna.ItemGunBaseNT.LambdaContext;
 import com.hbm.items.weapon.sedna.Receiver;
 import com.hbm.items.weapon.sedna.mags.IMagazine;
+import com.hbm.items.weapon.sedna.mags.MagazineBelt;
+import com.hbm.items.weapon.sedna.mags.MagazineEnergy;
+import com.hbm.items.weapon.sedna.mags.MagazineFluid;
 import com.hbm.items.weapon.sedna.mags.MagazineInfinite;
 import com.hbm.items.weapon.sedna.mags.MagazineSingleTypeBase;
 import com.monstermilitia.MonsterMilitiaConfig;
@@ -47,15 +51,18 @@ import net.minecraft.world.World;
  * <p>A shot goes through the fire lambda of the gun ({@code Receiver#getOnFire}), so every gun keeps
  * its own projectiles, damage, spread and animations. Only what a player normally provides is added
  * here: the gun is aimed at the target and readied (the state machine of the gun does not run on a
- * mob, its items are never ticked), the magazine is refilled (a mob carries no ammo items) and the
- * fire sound is played at the mob (the NTM plays it in the click handler of the gun, which a mob
- * never triggers).</p>
+ * mob, its items are never ticked), the magazine is refilled (a mob carries no ammo items; a belt
+ * fed gun gets a fresh cartridge, a fluid or energy gun its tank) and the fire sound is played at the
+ * mob (the NTM plays it in the click handler of the gun, which a mob never triggers).</p>
  */
 final class NtmCombat {
 
     /** Closest distance a grenade is thrown at, closer the mob simply hits with its weapon. */
     private static final double MIN_THROW_DISTANCE = 4.0D;
-    /** Inventory the fire lambdas search for ammo: always empty, so a shot costs the mob nothing. */
+    /**
+     * Inventory the fire lambdas search for ammo. It is emptied before every shot and only a belt
+     * fed gun gets a fresh cartridge there, so a shot still costs the mob nothing.
+     */
     private static final IInventory AMMO = new InventoryBasic("monstermilitia_ntm", false, 1);
     /**
      * Guns whose fire lambda threw an exception, skipped for the rest of the session: one exotic gun
@@ -137,7 +144,7 @@ final class NtmCombat {
         } else {
             NtmProjectiles.aim(mob, target);
         }
-        if (!prepare(receiver, gun)) {
+        if (!prepare(receiver, gun, mob.getRNG())) {
             return false;
         }
         try {
@@ -149,7 +156,7 @@ final class NtmCombat {
             return false;
         }
         // The shot used up a round of the magazine, so it is filled for the next one.
-        prepare(receiver, gun);
+        prepare(receiver, gun, mob.getRNG());
         playFireSound(mob, receiver, gun);
         mob.swingArm(EnumHand.MAIN_HAND);
         return true;
@@ -218,17 +225,32 @@ final class NtmCombat {
     /**
      * Makes the gun ready to fire: the magazine is filled (a mob carries no ammo items) and a stack
      * that was never crafted by a player is given the standard ammo of the gun, its magazine would
-     * otherwise fall back to an unrelated bullet type.
+     * otherwise fall back to an unrelated bullet type. A belt fed gun gets its standard cartridge in
+     * the fake ammo inventory, a fluid gun its tank filled with a usable NTM fluid.
      *
      * @return whether the gun can fire
      */
-    private static boolean prepare(Receiver receiver, ItemStack gun) {
+    private static boolean prepare(Receiver receiver, ItemStack gun, Random rand) {
+        // A belt is consumed from the inventory, so the fake inventory is emptied on every prepare
+        // and filled with exactly the cartridge this shot needs. This also keeps a shot free for the
+        // mob: every shot gets the same fresh stack back.
+        AMMO.clear();
         IMagazine<?> magazine = receiver.getMagazine(gun);
         if (magazine == null) {
             return false;
         }
         if (magazine instanceof MagazineInfinite) {
             return true;
+        }
+        if (magazine instanceof MagazineEnergy) {
+            magazine.setAmount(gun, magazine.getCapacity(gun));
+            return true;
+        }
+        if (magazine instanceof MagazineBelt) {
+            return prepareBelt((MagazineBelt) magazine, gun);
+        }
+        if (magazine instanceof MagazineFluid) {
+            return NtmEquipment.fillFluid(gun, rand, false);
         }
         if (!(magazine instanceof MagazineSingleTypeBase)) {
             return false;
@@ -248,6 +270,30 @@ final class NtmCombat {
         }
         magazine.setAmount(gun, magazine.getCapacity(gun));
         return true;
+    }
+
+    /** Fills the fake inventory with the standard cartridge of a belt fed gun. */
+    private static boolean prepareBelt(MagazineBelt belt, ItemStack gun) {
+        List<BulletConfig> accepted = belt.acceptedBullets;
+        if (accepted == null || accepted.isEmpty()) {
+            return false;
+        }
+        BulletConfig bullet = null;
+        ItemStack ammo = ItemStack.EMPTY;
+        for (BulletConfig candidate : accepted) {
+            ammo = NtmEquipment.ammoStack(candidate);
+            if (!ammo.isEmpty()) {
+                bullet = candidate;
+                break;
+            }
+        }
+        if (bullet == null) {
+            return false;
+        }
+        // The belt consumes from this stack once per shot; the next prepare puts a fresh one back.
+        ammo.setCount(Math.max(1, ammo.getMaxStackSize()));
+        AMMO.setInventorySlotContents(0, ammo);
+        return belt.getType(gun, AMMO) != null;
     }
 
     /**

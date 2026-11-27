@@ -107,7 +107,7 @@ Changing the file while the game runs is applied on the next config (re)load.
 | `militia_underground` | `ALWAYS` | Underground militia: `ALWAYS`, `NEVER` (moon phases: `active_days`) |
 | `militia_nether` | `true` | Allow militia in the Nether |
 | `militia_dimensions` | `true` | Allow militia in modded dimensions |
-| `kill_mobs_daytime` | `true` | Militia mobs burn in daylight (`false` also stops the vanilla sun burn of zombies and skeletons) |
+| `kill_mobs_daytime` | `true` | Militia mobs burn in daylight, unless they wear a helmet (`false` also stops the vanilla sun burn of zombies and skeletons) |
 | `attack_animals` | `true` | Mobs also target animals |
 | `attack_other_mobs` | `false` | Mobs may attack other monsters (friendly fire) |
 | `inject_vanilla_goals` | `true` | Add animal/golem/snowman target goals to attackers |
@@ -116,6 +116,7 @@ Changing the file while the game runs is applied on the next config (re)load.
 | `retaliation_damage` | `2.0` | Damage a retaliating mob deals when it reaches the player (`0` = no forced damage) |
 | `retaliation_attack_range` | `2.0` | Distance (in blocks) at which a retaliating mob hits the player |
 | `retaliation_attack_interval` | `20` | Ticks between two hits of a retaliating mob |
+| `retaliation_group_radius` | `16.0` | Radius (in blocks) in which mobs of the same type join the fight when one of them is hit (`0` = only the hit mob retaliates) |
 | `target_players` | `true` | Players are valid militia targets |
 | `aggro_range` | `120` | Horizontal target search radius in blocks |
 | `aggro_vertical_range` | `32` | Vertical part of the target search box |
@@ -148,7 +149,7 @@ Changing the file while the game runs is applied on the next config (re)load.
 | `thrown_tnt_fuse` | `80` | Fuse (in ticks) of a thrown charge |
 | `thrown_tnt_range` | `24.0` | Maximum distance (in blocks) a charge is thrown at |
 | `infinite_combat_items` | `true` | A bucket, pearl and charge are not used up: the item stays in the off hand, only the cooldowns limit the attacks |
-| `ntm_compat` | `true` | Fire the guns and throw the grenades of HBM's Nuclear Tech (mod `hbm`, Community Edition or Extended Edition) when it is installed (see [NTM compat](#ntm-compat)); the items it may use are the `ntm_guns` / `ntm_grenades` sections of `monstermilitia_equipment.cfg` |
+| `ntm_compat` | `true` | Fire the guns and throw the grenades of HBM's Nuclear Tech (mod `hbm`, Community Edition or Extended Edition) when it is installed (see [NTM compat](#ntm-compat)); the items it may use are the `ntm_guns` / `ntm_grenades` sections of `monstermilitia_equipment.cfg`, the parts of a universal grenade are the `ntm_grenade_contents` section |
 | `ntm_gun_interval` | `10` | Ticks between two shots of one mob |
 | `ntm_gun_range` | `24.0` | Maximum distance (in blocks) at which a gun is fired |
 | `ntm_gun_miss_chance` | `0.2` | Chance (0–1) that a shot is aimed next to its target instead of at it; the gun still fires, the projectile just flies by (`0` = every shot hits) |
@@ -161,8 +162,8 @@ Changing the file while the game runs is applied on the next config (re)load.
 | `hazard_fluid_ticks` | `100` | Ticks a spilled fluid stays in the world before the mod removes it again |
 | `drop_destroyed_blocks` | `false` | Destroyed blocks drop items (vanilla behaviour) |
 | `give_equipment` | `true` | Newly registered attackers get a weapon, armor and an off hand item from `config/monstermilitia_equipment.cfg` (only while the militia is active, see [Schedule](#schedule)) |
-| `equipment_chance` | `0.35` | Chance that a mob rolls armor in its empty armor slots (the weapon and the off hand item have their own chances) |
-| `equipment_weapon_chance` | `0.35` | Chance for a main hand weapon, rolled on its own (`1.0` arms every attacker, the off hand item never takes that slot) |
+| `equipment_chance` | `0.6` | Chance that a mob rolls armor in its empty armor slots, rolled once for the four slots (the weapon and the off hand item have their own chances) |
+| `equipment_weapon_chance` | `0.5` | Chance for a main hand weapon, rolled on its own (`1.0` arms every attacker, the off hand item never takes that slot) |
 | `equipment_offhand_chance` | `0.35` | Chance that a non-engineer rolls its off hand at all, rolled on its own before the item chances below (an engineer keeps the hand for its bridge block) |
 | `equipment_helmet_chance` | `0.15` | Chance for a helmet in an empty head slot |
 | `equipment_chestplate_chance` | `0.10` | Chance for a chestplate in an empty chest slot |
@@ -172,14 +173,16 @@ Changing the file while the game runs is applied on the next config (re)load.
 | `equipment_pearl_chance` | `0.10` | Chance for an ender pearl in an empty off hand, rolled after the bucket (needs `ender_pearl_attack`) |
 | `equipment_hazard_bucket_chance` | `0.05` | Chance for a bucket of a hazardous fluid in an empty off hand, rolled first (needs `hazard_bucket_attack`) |
 | `equipment_tnt_chance` | `0.10` | Chance for thrown TNT in an empty off hand, rolled after the pearl and the NTM grenade (needs `thrown_tnt_attack`) |
-| `equipment_ntm_gun_chance` | `0.25` | Chance for a gun of `ntm_guns` in the main hand, rolled before the weapon pool (needs `ntm_compat`) |
+| `equipment_ntm_gun_chance` | `0.5` | Chance for a gun of `ntm_guns` in the main hand of an ordinary attacker, rolled before the weapon pool (needs `ntm_compat`; engineers only roll it with `equipment_engineer_gun`) |
 | `equipment_ntm_grenade_chance` | `0.25` | Chance for a grenade of `ntm_grenades` in an empty off hand, rolled after the pearl (needs `ntm_compat`) |
-| `equipment_drop_chance` | `0.05` | Drop chance of the items the mod issued (`0` = never, `1` = always) |
+| `equipment_drop_chance` | `0` | Drop chance of the items the mod issued (`0` = never, `1` = always) |
 | `equipment_builder_block` | `true` | Engineers always carry the bridge block of their role in the off hand (an occupied off hand is kept) |
+| `equipment_engineer_gun` | `false` | Engineers may roll a gun of `ntm_guns` instead of their tool; `false` keeps every engineer with a pickaxe, axe or shovel |
 | `equipment_sets` | `true` | Prefer one material set (an iron sword plus iron armor) over a random mix of all materials |
 | `equipment_whitelist` | *(empty)* | Only these items may be used, wins over the pool file (registry names, optional `:meta`) |
 | `equipment_blacklist` | *(empty)* | These items are never used, wins over `equipment_whitelist` |
-| `equipment_rescan` | `false` | Rebuild `monstermilitia_equipment.cfg` from the registry on the next load, resets itself to `false` |
+| `equipment_rescan` | `false` | Rebuild `monstermilitia_equipment.cfg` from the registry on the next load, resets itself to `false`; the `ntm_grenade_contents` restriction list is kept as written |
+| `equipment_pickup` | `ACTIVE` | Attackers and engineers pick up drops of `monstermilitia_equipment.cfg` that lie on the ground and equip them into an empty slot that fits them: `ALWAYS` = even outside the active time (only `enable_mod` has to be on), `ACTIVE` = only while the militia is active, `NEVER` = never |
 | `debug` | `false` | Verbose logging of digging/bridging |
 
 #### ID lists
@@ -196,7 +199,7 @@ Changing the file while the game runs is applied on the next config (re)load.
 | `enable_xray_for` | *(empty)* | Mobs that ignore walls while picking a target (needs `xray_attacks`) |
 | `protected_blocks` | all vanilla tile entity blocks, bedrock, barrier, portals, command/structure blocks | Blocks the militia must never destroy or replace (see `protected_blocks_mode`) |
 | `protected_blocks_mode` | `BLACKLIST` | `BLACKLIST` = the listed blocks are untouchable, `WHITELIST` = only the listed blocks may be destroyed or replaced |
-| `bridge_blocks` | *(empty)* | Bridge materials, every engineer picks its own block from the list (empty = wooden planks) |
+| `bridge_blocks` | `minecraft:glass` | Bridge materials, every engineer picks its own block from the list (empty = wooden planks) |
 
 #### Equipment
 
@@ -265,13 +268,27 @@ equipment {
   use one set: an iron sword comes with iron armor instead of a random mix of leather and diamond.
   Only groups with at least two sections become a set, and sets with a weapon the role can use are
   preferred.
-* The role decides the weapon: engineers prefer axes and fall back to pickaxes/shovels, all other
-  attackers swords/axes; `other_weapons` is in both orders, so a modpack without swords still arms
-  its mobs. Only empty slots are filled, a skeleton keeps its bow and a zombie its own sword. The
-  main hand is the weapon slot and nothing else: a non-engineer rolls its off hand afterwards -
-  hazardous bucket, ender pearl, thrown TNT, shield - in that order, only one item is handed out.
-  Engineers keep that hand for the bridge block, so they never roll these. Creepers are skipped
-  entirely, and issued items use `equipment_drop_chance` instead of the vanilla `0.085`.
+* The role decides the weapon: an engineer carries a pickaxe, axe or shovel, every other attacker a
+  sword or another weapon of the pool (`other_weapons`), and a gun of `ntm_guns` replaces that weapon
+  when the NTM compat is installed. Only empty slots are filled, a skeleton keeps its bow and a
+  zombie its own sword. The main hand is the weapon slot and nothing else: a non-engineer rolls its
+  off hand afterwards - hazardous bucket, ender pearl, thrown TNT, shield - in that order, only one
+  item is handed out. Engineers keep that hand for the bridge block, so they never roll these.
+  Creepers are skipped entirely, and issued items use `equipment_drop_chance` (default `0`, nothing
+  drops) instead of the vanilla `0.085`.
+* `equipment_pickup` lets an attacker or engineer walk over a dropped item of the pool and equip it
+  into the empty slot it belongs to: armor into its armor slot, a tool or weapon into the main hand,
+  and in the off hand only what one of its attacks really uses (a bucket of a hazardous fluid, an
+  ender pearl, a grenade, thrown TNT, a shield, in that order). The whole stack is taken at once, so
+  a dropped gun keeps its magazine and a stack of pearls stays a stack. A picked up item behaves like
+  issued gear: it gets `equipment_drop_chance` and is used up according to `infinite_combat_items`
+  (with the default `true` a picked up pearl, bucket, charge or grenade is never consumed and a gun
+  keeps its magazine filled, so the mob carries it forever). The mechanic is independent of
+  `give_equipment` - a mob that rolled no gear can still arm itself from the ground. Items of a
+  section whose attack is switched off (`hazard_bucket_attack`, `ender_pearl_attack`, ...) and items
+  a role never uses are left alone.
+* A helmet is sun protection as well: a mob with any item in its head slot never burns in daylight,
+  even with `kill_mobs_daytime = true` (see [Schedule](#schedule)).
 * **Warning:** a modded weapon with a huge attack damage value ends up in the pool automatically.
   Delete it from `monstermilitia_equipment.cfg` (or list it in `equipment_blacklist`) if the militia
   becomes too strong.
@@ -286,8 +303,11 @@ every listed attacker an engineer again, `0.0` to keep the list but stop digging
 everywhere. Digging and building are one role: a mob that may dig through a wall also bridges the gap
 behind it, so there is only `included_builders`. A config written by an older build that still
 contains `included_diggers` is migrated once (config revision 2): the old list is merged into
-`included_builders`, the outdated key is removed from the file and a log line reports the result. An
-empty `included_builders` turns the whole role off - no digging **and** no bridging, e.g.
+`included_builders`, the outdated key is removed from the file and a log line reports the result.
+Config revision 3 also switches a still empty `bridge_blocks` list to the new default
+`minecraft:glass` and raises the default equipment chances, but only where the old default was still
+in place - a value edited by hand is never touched. An empty `included_builders` turns the whole role
+off - no digging **and** no bridging, e.g.
 
 ```
 S:included_builders <
@@ -355,18 +375,22 @@ cannot be installed together; the compat detects the installed one at startup an
 
 Everything of the compat is skipped while the mod is missing. With `ntm_compat = true` the militia
 uses the guns of the `ntm_guns` section of `monstermilitia_equipment.cfg` in the main hand and the
-grenades of the `ntm_grenades` section in the off hand (`equipment_ntm_gun_chance` /
-`equipment_ntm_grenade_chance`, both `0.25`, decide how often a newly registered attacker receives
-one). A modpack with the NTM needs no setup: both sections are filled from the registry of the other
-mod while they are empty, and the entries follow the rules of the equipment file (unknown or
-unusable ids are logged and skipped).
+grenades of the `ntm_grenades` section in the off hand (`equipment_ntm_gun_chance`, default `0.5` for
+ordinary attackers, and `equipment_ntm_grenade_chance`, default `0.25`, decide how often a newly
+registered attacker receives one). Engineers roll a gun only with `equipment_engineer_gun = true`;
+by default they keep their pickaxe, axe or shovel. A modpack with the NTM needs no setup: both
+sections are filled from the registry of the other mod while they are empty, and the entries follow
+the rules of the equipment file (unknown or unusable ids are logged and skipped).
 
 Unlike every other section of that file an empty `ntm_guns` or `ntm_grenades` is not "disabled": the
 compat scans the gun and grenade items of the NTM, writes them into the empty section and reads it
 back like every other pool, so the file is written once when the NTM is installed for the first time.
-Trim the list afterwards to keep a mob away from a rocket launcher; to switch the compat off use
-`ntm_compat = false` (or `equipment_ntm_gun_chance = 0` / `equipment_ntm_grenade_chance = 0`),
-because an emptied section refills itself on the next start.
+For the same reason a section whose entries were written for the other edition (a CE list on an EE
+server or vice versa) is rebuilt from the installed edition: no or only a minority of its ids resolve
+in the current registry, while a hand written list with a single typo is kept. Trim the list afterwards
+to keep a mob away from a rocket launcher; to switch the compat off use `ntm_compat = false` (or
+`equipment_ntm_gun_chance = 0` / `equipment_ntm_grenade_chance = 0`), because an emptied section
+refills itself on the next start. `ntm_grenade_contents` is exempt from this rebuild, see above.
 
 An older build read the ids from the `ntm_guns` / `ntm_grenades` keys of `monstermilitia.cfg`. Those
 keys are ignored now (Forge keeps them in the file, delete them by hand); move a hand written list
@@ -386,22 +410,71 @@ The roll happens once per shot, the aim of that one shot decides it, and grenade
 
 ##### Community Edition: Sedna guns
 
-* **Guns** (`ntm_gun_interval`, `ntm_gun_range`): a gun takes the weapon slot, so the mob rolls it
-  before the weapon pool of `monstermilitia_equipment.cfg` and keeps its sword only when it did not get
-  one. A shot uses the fire logic of the gun itself (`Receiver#getOnFire`), so every gun keeps its own
+* **Guns** (`ntm_gun_interval`, `ntm_gun_range`): a gun takes the weapon slot, so an ordinary
+  attacker rolls it before the weapon pool of `monstermilitia_equipment.cfg` and keeps its sword only
+  when it did not get one. An engineer only rolls it with `equipment_engineer_gun` (off by default)
+  and otherwise keeps the pickaxe, axe or shovel of its role. A shot uses the fire logic of the gun
+  itself (`Receiver#getOnFire`), so every gun keeps its own
   projectiles, damage, spread, recoil and animation - the mob only provides what a player normally
   does: it is turned towards its target, the magazine is refilled (a mob carries no ammo items, a shot
-  costs it nothing) and the fire sound is played. Guns whose magazine a mob cannot fill (belt fed or
-  energy/fluid guns) are reported and ignored. `ntm_gun_interval` alone paces the shots, because the
-  gun timer of the NTM only runs in the inventory of a player.
+  costs it nothing) and the fire sound is played. Belt-fed guns work: the standard cartridge of the
+  belt is put into the fake ammo inventory for each shot, so the belt never has to be reloaded by the
+  mob. Fluid guns work too: the Chemthrower tank is filled with a random usable NTM fluid when the
+  mob receives the gun (never water, air or a placeholder fluid), and that fluid is kept between
+  shots. Energy guns have their internal energy magazine refilled per shot. The mining drill is not
+  treated as a gun. `ntm_gun_interval` alone paces the shots, because the gun timer of the NTM only
+  runs in the inventory of a player.
 * **Grenades** (`ntm_grenade_interval`, `ntm_grenade_range`): a grenade is carried in the off hand
   and thrown at a target from more than 4 and up to `ntm_grenade_range` blocks away. The flight is
   aimed ballistically like the vanilla charge, and both kinds of the NTM are supported: the universal
-  grenade (`hbm:grenade_universal`, always thrown with its default parts - fragmentation shell, high
-  explosive filling, three second fuze, as a config entry is only an id) and the throwable dynamite
-  (`hbm:stick_dynamite`, an impact grenade has a negative fuse). The grenade uses the explosion of the
-  NTM, so the militia gets the same blast a player would cause; `infinite_combat_items` decides whether
-  the stack is used up.
+  grenade (`hbm:grenade_universal`, built from the `ntm_grenade_contents` section described below) and
+  the throwable dynamite (`hbm:stick_dynamite`, an impact grenade has a negative fuse). The grenade
+  uses the explosion of the NTM, so the militia gets the same blast a player would cause;
+  `infinite_combat_items` decides whether the stack is used up.
+
+##### Universal grenade contents
+
+`ntm_grenade_contents` in `monstermilitia_equipment.cfg` controls which parts a militia universal
+grenade may be built from. It is not an item pool: every line is `filling:<name>`, `shell:<name>` or
+`fuze:<name>`, using the enum names of the NTM Community Edition:
+
+```
+S:ntm_grenade_contents <
+    filling:POWDER
+    filling:HE
+    filling:DEMO
+    filling:INC
+    filling:WP
+    filling:CLUSTER
+    shell:FRAG
+    shell:STICK
+    fuze:S3
+    fuze:S7
+    fuze:IMPACT
+>
+```
+
+All 13 CE fillings, the four shells and the five fuzes are allowed by default (the generated section
+lists every one); the snippet above is a trimmed example. Delete a line to forbid that part; an empty
+section (or a list with no shell/filling pair the NTM accepts) disables the randomization and falls
+back to the classic `FRAG` shell, `HE` filling and `S3` fuze. Incompatible pairs are never built:
+
+| Shell | Allowed fillings |
+| --- | --- |
+| `FRAG`, `STICK` | `POWDER`, `HE`, `DEMO`, `INC`, `WP`, `CLUSTER` |
+| `TECH` | `EMP`, `PLASMA`, `LASER` |
+| `NUKE` | `CLUSTER_HEAVY`, `NUCLEAR`, `NUCLEAR_DEMO`, `SCHRAB` |
+
+All five fuzes (`S3`, `S7`, `S15`, `IMPACT`, `AIRBURST`) may be combined with any shell.
+
+> [!WARNING]
+> The default list includes nuclear and other high-yield fillings. A mob with a `NUKE` shell can
+> level a base; delete those `filling:` / `shell:` lines in a survival pack if that is not wanted.
+
+Unlike the item pools, `ntm_grenade_contents` belongs to the server owner: `equipment_rescan` never
+rebuilds it, so a deleted entry stays forbidden. The section exists only for the Community Edition
+and applies only to `hbm:grenade_universal`; the Extended Edition ignores it, and grenades with fixed
+contents (dynamite and the other generic grenades) are never randomized.
 
 ##### Extended Edition: classic guns
 
@@ -526,8 +599,9 @@ The phase is the phase of the whole day, not of its night: `world.getWorldTime()
 changes at the turn of the day, so `active_days = 0` makes the militia active for all 24 000 ticks of
 the full moon, daylight included. The only key that narrows the militia to a part of the day is
 `active_time` (empty = the whole day, `13000-23000` or `19:00-05:00` = night only). An active day
-therefore still burns the attackers in the sun while `kill_mobs_daytime = true`; set it to `false`
-(and leave `active_time` empty) for a militia that hunts around the clock.
+therefore still burns the attackers in the sun while `kill_mobs_daytime = true`, unless they wear a
+helmet (issued armor protects its wearer); set it to `false` (and leave `active_time` empty) for a
+militia that hunts around the clock.
 
 Notes:
 
@@ -582,11 +656,11 @@ Notes:
   sees the target within 15 blocks is already shooting from its stand and does not dig or bridge
   either; a ranged mob that is out of range or has no line of sight still closes in. A bridge
   crossing that was already started is always finished.
-* Every engineer picks its own block from `bridge_blocks` when it is registered (empty = a wooden
-  plank), so a militia does not paint all bridges with one material and a mob keeps its material for
-  all of its crossings. Bridge blocks are placed at most once per `bridge_interval` ticks and mob
-  (`20` by default) and only by `included_builders`. An engineer steps up only when the destination
-  is passable and the
+* Every engineer picks its own block from `bridge_blocks` when it is registered (default
+  `minecraft:glass`, empty = a wooden plank), so a militia does not paint all bridges with one
+  material and a mob keeps its material for all of its crossings. Bridge blocks are placed at most
+  once per `bridge_interval` ticks and mob (`20` by default) and only by `included_builders`. An
+  engineer steps up only when the destination is passable and the
   step block was really placed, so a protected or still solid block above no longer makes it jump
   into the wall. Navigation is updated only when the mob has no running path and aims at the mob's
   own height, which stops the stuttering/standing around while a militia walks and builds.
@@ -622,10 +696,11 @@ Notes:
   being an attacker or when the mod is switched off.
 * Passive retaliation ignores the schedule: mobs from `retaliating_attackers` never start a hunt on
   their own, but after a player hits one of them its fleeing/tempt/breeding goals are suspended for
-  `retaliation_timeout` ticks, a melee goal is injected and the player becomes the target. The mob
-  gives up when the player dies, flees farther than 32 blocks or switches to creative, and its
-  original goals are restored. Pets never retaliate against their owner and `excluded_attackers`
-  always wins.
+  `retaliation_timeout` ticks, a melee goal is injected and the player becomes the target. Every mob
+  of the same type within `retaliation_group_radius` blocks (default `16`, `0` disables it) joins
+  the fight, so a whole herd answers one hit. The mob gives up when the player dies, flees farther
+  than 32 blocks or switches to creative, and its original goals are restored. Pets never retaliate
+  against their owner and `excluded_attackers` always wins.
 * The melee goal alone would never hurt anybody: in vanilla only `EntityMob`, `EntityWolf` and a few
   other mobs implement `attackEntityAsMob` (the `attackDamage` attribute), every other mob inherits
   an empty stub that returns `false`. A reacting cow or pig therefore deals `retaliation_damage`
