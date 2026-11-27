@@ -605,8 +605,7 @@ militia that hunts around the clock.
 
 Notes:
 
-* The old `FULLMOON` value of `militia_overworld`/`militia_underground` was removed: it duplicated
-  `active_days`. An existing config that still contains it is read as `ALWAYS` with a warning, and
+* An existing config that still contains it is read as `ALWAYS` with a warning, and
   the moon phases are controlled by `active_days` alone (`0` is the full moon).
 * `passive_days` is the grace period: no goals are injected and no digging happens before the world
   is old enough.
