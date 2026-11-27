@@ -47,7 +47,7 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 public class MilitiaEvents {
 
     /**
-     * Adds the militia goals to a mob: the bridge goal for engineers and, unless
+     * Adds the militia goals to a mob: the hold goal for engineers and, unless
      * {@code inject_vanilla_goals} is off, the extra target goals (animals, golems, snowmen).
      *
      * <p>The goals are recognised by their class instead of an NBT tag: AI tasks are not
@@ -58,8 +58,9 @@ public class MilitiaEvents {
      * ({@code enable_xray_for} with {@code xray_attacks} on) get goals that ignore the line of
      * sight check.</p>
      *
-     * <p>The bridge goal is synced on every call, so a config reload that drops the mob from
-     * {@code included_builders} removes it again and stops a running bridge crossing.</p>
+     * <p>The hold goal is synced on every call, so a config reload that drops the mob from
+     * {@code included_builders} removes it again and stops a running bridge crossing or stair
+     * climb.</p>
      */
     public static void addMilitiaGoals(EntityLiving mob) {
         if (!MonsterMilitiaConfig.isModEnabled() || !(mob instanceof EntityCreature)) {
@@ -74,7 +75,7 @@ public class MilitiaEvents {
         }
 
         EntityCreature creature = (EntityCreature) mob;
-        syncBridgeGoal(creature);
+        syncHoldGoal(creature);
         if (!MonsterMilitiaConfig.injectVanillaGoals) {
             // A reload may have switched the extra target goals off; the mob keeps its own ones.
             removeTargetGoals(creature);
@@ -113,7 +114,7 @@ public class MilitiaEvents {
     }
 
     /**
-     * Removes every militia goal (bridge and injected target goals) from the mob. Called when the
+     * Removes every militia goal (hold and injected target goals) from the mob. Called when the
      * mob stops being an attacker or when the mod is switched off.
      *
      * @return the number of removed goals
@@ -124,7 +125,7 @@ public class MilitiaEvents {
         }
         EntityCreature creature = (EntityCreature) mob;
         int removed = removeTargetGoals(creature);
-        if (removeBridgeGoal(creature)) {
+        if (removeHoldGoal(creature)) {
             removed++;
         }
         return removed;
@@ -146,22 +147,27 @@ public class MilitiaEvents {
     }
 
     /**
-     * Installs or removes the bridge goal of a mob, depending on its current role. Called on every
+     * Installs or removes the hold goal of a mob, depending on its current role. Called on every
      * goal refresh, so the goal follows {@code included_builders} without a restart.
+     *
+     * <p>The same goal holds a mob on its bridge block and on its stair step, so it is installed for
+     * every builder and only moves a mob while {@code state.bridging} or {@code state.climbing} is
+     * set.</p>
      */
-    private static void syncBridgeGoal(EntityCreature creature) {
+    private static void syncHoldGoal(EntityCreature creature) {
         MilitiaAttacker state = getState(creature);
         if (state != null && state.builder && state.mob == creature) {
-            if (!hasBridgeGoal(creature)) {
+            if (!hasHoldGoal(creature)) {
                 // Priority 0 with the movement flag: the goal suspends the melee goal of the mob
-                // while it waits for the next bridge block.
-                creature.tasks.addTask(0, new MilitiaBridgeGoal(creature, state));
+                // while it waits for the next bridge block or stair step.
+                creature.tasks.addTask(0, new MilitiaHoldGoal(creature, state));
             }
             return;
         }
-        removeBridgeGoal(creature);
+        removeHoldGoal(creature);
         if (state != null) {
             state.resetBridge();
+            state.resetClimb();
         }
     }
 
@@ -171,21 +177,21 @@ public class MilitiaEvents {
         return (militiaWorld == null) ? null : militiaWorld.getAttackerState(mob);
     }
 
-    /** @return whether the mob already has a bridge goal */
-    private static boolean hasBridgeGoal(EntityCreature creature) {
+    /** @return whether the mob already has a hold goal */
+    private static boolean hasHoldGoal(EntityCreature creature) {
         for (EntityAITasks.EntityAITaskEntry entry : creature.tasks.taskEntries) {
-            if (entry.action instanceof MilitiaBridgeGoal) {
+            if (entry.action instanceof MilitiaHoldGoal) {
                 return true;
             }
         }
         return false;
     }
 
-    /** Removes the bridge goal of the mob, returns whether one was present. */
-    private static boolean removeBridgeGoal(EntityCreature creature) {
+    /** Removes the hold goal of the mob, returns whether one was present. */
+    private static boolean removeHoldGoal(EntityCreature creature) {
         List<EntityAIBase> stale = new ArrayList<>(1);
         for (EntityAITasks.EntityAITaskEntry entry : creature.tasks.taskEntries) {
-            if (entry.action instanceof MilitiaBridgeGoal) {
+            if (entry.action instanceof MilitiaHoldGoal) {
                 stale.add(entry.action);
             }
         }
@@ -211,21 +217,28 @@ public class MilitiaEvents {
     }
 
     /**
-     * Movement goal of a builder that is crossing a bridge.
+     * Movement goal of a builder that is crossing a bridge or climbing its staircase.
      *
      * <p>While the next block is not placed ({@code state.bridgePlaced == false}) the mob is held
      * on the center of the last solid block, so its melee goal cannot walk it off the edge during
      * {@code bridge_interval}. After a successful placement the goal walks the mob onto the new
      * block and waits there for the digger to advance the crossing.</p>
      *
+     * <p>The same hold keeps an engineer on its stair step while the next step is prepared. The
+     * goal zeroes the movement before {@code travel()} runs and snaps the mob back onto its step, so
+     * the collisions of the other militia cannot push it off the staircase. As soon as the step is
+     * placed ({@code state.climbStepReady}) the mob climbs it by itself and the goal only keeps the
+     * other movement goals muted until the digger sees the mob on the step. It gives up after
+     * {@code GIVE_UP_TICKS} without progress, but keeps the target.</p>
+     *
      * <p>A single {@code clearPath()} in the digger would not be enough: the movement goals are
      * restarted on the setup pass of {@code EntityAITasks}, so the melee goal would re-issue a path
      * immediately. Priority {@code 0} plus the movement flag suspends every other movement goal of
      * the mob for as long as this goal runs.</p>
      */
-    private static final class MilitiaBridgeGoal extends EntityAIBase {
+    private static final class MilitiaHoldGoal extends EntityAIBase {
 
-        /** Ticks a crossing may go without progress before the mob gives up on it. */
+        /** Ticks a crossing or stair step may go without progress before the mob gives up on it. */
         private static final long GIVE_UP_TICKS = 200L;
         /** Distance from the center of the waiting block the mob is snapped back from. */
         private static final double SNAP_DISTANCE = 0.35D;
@@ -235,7 +248,7 @@ public class MilitiaEvents {
         private final EntityCreature mob;
         private final MilitiaAttacker state;
 
-        private MilitiaBridgeGoal(EntityCreature mob, MilitiaAttacker state) {
+        private MilitiaHoldGoal(EntityCreature mob, MilitiaAttacker state) {
             this.mob = mob;
             this.state = state;
             // Movement only: the mob may still look at its target while it waits.
@@ -244,7 +257,8 @@ public class MilitiaEvents {
 
         @Override
         public boolean shouldExecute() {
-            return this.state.mob == this.mob && this.state.bridging && this.mob.isEntityAlive();
+            return this.state.mob == this.mob && this.mob.isEntityAlive()
+                    && (this.state.bridging || this.state.climbing);
         }
 
         @Override
@@ -259,7 +273,24 @@ public class MilitiaEvents {
 
         @Override
         public void updateTask() {
-            if (this.state.mob != this.mob || !this.state.bridging) {
+            if (this.state.mob != this.mob) {
+                return;
+            }
+            if (this.state.climbing) {
+                if (this.mob.world.getTotalWorldTime() > this.state.climbTimeout) {
+                    this.giveUpClimb();
+                    return;
+                }
+                if (this.state.climbStepReady) {
+                    // The step is placed: the mob climbs it by itself. Running on keeps the melee
+                    // goal muted, so nothing walks the mob off the staircase in the meantime.
+                    this.walkToClimbStep();
+                    return;
+                }
+                this.holdPosition();
+                return;
+            }
+            if (!this.state.bridging) {
                 return;
             }
             if (this.mob.world.getTotalWorldTime() > this.state.bridgeTimeout) {
@@ -282,6 +313,7 @@ public class MilitiaEvents {
 
         /** Stops the mob on the center of the block it has to wait on. */
         private void holdPosition() {
+            boolean climbing = this.state.climbing;
             this.mob.getNavigator().clearPath();
             // A move order onto the own position puts the move helper into its WAIT state, which is
             // what keeps the mob from stepping forward even if a goal re-pathed it this tick.
@@ -290,9 +322,9 @@ public class MilitiaEvents {
             this.mob.moveStrafing = 0.0F;
             this.mob.motionX = 0.0D;
             this.mob.motionZ = 0.0D;
-            double cx = this.state.bridgeStandX + 0.5D;
-            double cy = this.state.bridgeStandY + 1.0D;
-            double cz = this.state.bridgeStandZ + 0.5D;
+            double cx = (climbing ? this.state.climbStandX : this.state.bridgeStandX) + 0.5D;
+            double cy = (climbing ? this.state.climbStandY : this.state.bridgeStandY) + 1.0D;
+            double cz = (climbing ? this.state.climbStandZ : this.state.bridgeStandZ) + 0.5D;
             // The goal starts up to three ticks after the digger noticed the gap, so the mob may
             // have slipped towards the edge (or be pushed by the rest of the militia) in between.
             if (Math.abs(this.mob.posX - cx) > SNAP_DISTANCE
@@ -309,6 +341,17 @@ public class MilitiaEvents {
             double cx = this.state.bridgeX + 0.5D;
             double cy = this.state.bridgeY + 1.0D;
             double cz = this.state.bridgeZ + 0.5D;
+            if (this.mob.getDistanceSq(cx, cy, cz) > STEP_REACH_SQ
+                    && this.mob.getNavigator().noPath()) {
+                this.mob.getNavigator().tryMoveToXYZ(cx, cy, cz, 1.0D);
+            }
+        }
+
+        /** Walks the mob onto the stair step that was just placed. */
+        private void walkToClimbStep() {
+            double cx = this.state.climbStepX + 0.5D;
+            double cy = this.state.climbStepY + 1.0D;
+            double cz = this.state.climbStepZ + 0.5D;
             if (this.mob.getDistanceSq(cx, cy, cz) > STEP_REACH_SQ
                     && this.mob.getNavigator().noPath()) {
                 this.mob.getNavigator().tryMoveToXYZ(cx, cy, cz, 1.0D);
@@ -332,6 +375,27 @@ public class MilitiaEvents {
             this.state.nextTargetSearch = now + GIVE_UP_TICKS;
             this.mob.setAttackTarget(null);
             this.mob.getNavigator().clearPath();
+        }
+
+        /** Drops the stair climb when the next step cannot be prepared (blocked column, ...). */
+        private void giveUpClimb() {
+            long now = this.mob.world.getTotalWorldTime();
+            if (MonsterMilitiaConfig.debug) {
+                MonsterMilitiaMod.LOGGER.debug("{} gave up on the stairs at x={} y={} z={}",
+                        this.mob.getName(), this.state.climbStandX, this.state.climbStandY,
+                        this.state.climbStandZ);
+            }
+            this.state.resetClimb();
+            // Retry the ring the other way around: a protected block on one side of the target's
+            // column then does not stall the same attempt forever.
+            this.state.climbDirection = -this.state.climbDirection;
+            // The target is kept: unlike a bridge the mob is not stuck on a single block, it can
+            // fight, walk or try the stairs again after a short break.
+            this.state.nextDig = now + GIVE_UP_TICKS;
+            this.state.nextNav = 0L;
+            this.mob.getNavigator().clearPath();
+            this.mob.moveForward = 0.0F;
+            this.mob.moveStrafing = 0.0F;
         }
     }
 

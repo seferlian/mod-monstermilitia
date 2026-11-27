@@ -67,7 +67,7 @@ public final class MilitiaAttacker {
     public boolean hot;
 
     /**
-     * Whether the mob is crossing a bridge. While set, only the bridge goal may move it and the
+     * Whether the mob is crossing a bridge. While set, only the hold goal may move it and the
      * digger keeps the height unchanged, so a mob never walks off the last placed block.
      */
     public boolean bridging;
@@ -83,6 +83,39 @@ public final class MilitiaAttacker {
     public int bridgeStandZ;
     /** Tick the current step/wait is given up (blocked block, unreachable step). */
     public long bridgeTimeout;
+
+    /**
+     * Whether the mob is climbing the engineer's staircase. While set, only the hold goal may move
+     * it and the digger prepares the next step instead of teleporting the mob straight up.
+     */
+    public boolean climbing;
+    /** Solid block the mob stands on while it waits for the next stair step. */
+    public int climbStandX;
+    public int climbStandY;
+    public int climbStandZ;
+    /** Block of the prepared step, {@code y} is the block below the feet of the mob. */
+    public int climbStepX;
+    public int climbStepY;
+    public int climbStepZ;
+    /**
+     * Whether the next stair step was placed and the mob may walk onto it. The mob climbs it by
+     * itself, the hold goal only keeps the melee goal away.
+     */
+    public boolean climbStepReady;
+    /** Column of the block the mob came from, so the staircase never steps straight back onto it. */
+    public int climbPrevX;
+    public int climbPrevZ;
+    /** Tick the current stair step is given up (blocked column, no progress). */
+    public long climbTimeout;
+    /** Tick the prepared step is given up as unwalkable and the mob is put onto it. */
+    public long climbWalkTimeout;
+    /**
+     * Turn direction of the staircase on the four horizontal neighbours of the mob's block:
+     * {@code 1} clockwise, {@code -1} the other way. A climb that gave up is retried the other way
+     * around, so a protected block on one side of the target's column does not stall the engineer
+     * forever.
+     */
+    public int climbDirection = 1;
 
     /** Next tick the mob may throw an ender pearl ({@code ender_pearl_interval}). */
     public long nextPearl;
@@ -133,6 +166,18 @@ public final class MilitiaAttacker {
         this.bridging = false;
         this.bridgePlaced = false;
         this.bridgeTimeout = 0L;
+    }
+
+    /**
+     * Leaves the stair climb state. The normal AI and navigation take over again, so this is used
+     * when the target is not above the mob any more, when a walkable route exists, when the mob
+     * stops being an engineer and when a step makes no progress any more.
+     */
+    public void resetClimb() {
+        this.climbing = false;
+        this.climbStepReady = false;
+        this.climbTimeout = 0L;
+        this.climbWalkTimeout = 0L;
     }
 }
 

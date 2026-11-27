@@ -3,10 +3,13 @@ package com.monstermilitia.world;
 import com.monstermilitia.MonsterMilitiaConfig;
 import com.monstermilitia.MonsterMilitiaMod;
 
+import net.minecraft.block.state.IBlockState;
 import net.minecraft.entity.EntityLiving;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.monster.EntityCreeper;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.world.World;
 
 /**
  * Digging/bridging strategy: chooses the next block towards the target and either attacks it,
@@ -21,6 +24,14 @@ import net.minecraft.util.math.MathHelper;
  * <p>A mob only steps up when the destination is passable and the step block was really placed.
  * Before that every digging attempt of a builder teleported it one block up, even while the block
  * above was still solid, which left builders jittering inside the wall they were digging.</p>
+ *
+ * <p>An engineer with a tracked state climbs a staircase instead: one block up and one block to the
+ * side, straight towards the target while it is outside the cells around the target's column and
+ * around that column once it is inside. Every step is a normal one block jump with a cleared head
+ * room, placed only on one of the four orthogonal neighbours of the block the mob stands on, so the
+ * rest of the militia can follow the engineer up: no diagonal steps, no cube corners and no one wide
+ * pillar straight above the mob itself. Blocks in the way are dug through like on any other path,
+ * protected blocks are left alone.</p>
  *
  * <p>Digging and bridging only start when the world's reachability probe found no walkable path
  * ({@code MilitiaWorld#needsToDig}), so a mob with a free route leaves the terrain alone.
@@ -42,6 +53,21 @@ public class MilitiaDigger extends MilitiaDiggerBase {
 
     /** Ticks a crossing may wait for a block/an arrival before the mob gives up. */
     private static final long BRIDGE_HOLD_TIMEOUT = 200L;
+
+    /** Ticks a stair step may wait for a block before the mob gives up on the climb. */
+    private static final long CLIMB_HOLD_TIMEOUT = 200L;
+
+    /** Ticks the mob may spend walking onto a prepared stair step before it is put onto it. */
+    private static final long CLIMB_WALK_TIMEOUT = 60L;
+
+    /**
+     * The four horizontal neighbours a stair step may use, in clockwise order. Diagonal steps and
+     * cube corners are not part of it: a mob cannot walk diagonally, so such a step would only be
+     * usable by the engineer itself while the rest of the militia got stuck behind it.
+     */
+    private static final int[][] CLIMB_SIDES = {
+            {1, 0}, {0, 1}, {-1, 0}, {0, -1}
+    };
 
     public MilitiaDigger(MilitiaWorld sw) {
         super(sw);
@@ -95,24 +121,47 @@ public class MilitiaDigger extends MilitiaDiggerBase {
         boolean higher = dy > CLIMB_THRESHOLD;
 
         if (higher) {
-            if (builder && isBridgeGap(sx, sy, sz) && bridge(mob, state, sx, sy - 1, sz)) {
+            if (builder && isBridgeGap(sx, sy, sz)) {
+                // The mob is standing in the air (fell off its last step): put the block under its
+                // feet first, the stair step follows on the next pass, once it has solid ground.
+                bridge(mob, state, sx, sy - 1, sz);
                 return;
             }
-            if (tryAttack(mob, sx, sy + 1, sz) || tryAttack(mob, sx, sy + 2, sz)) {
+            if (state == null || !builder) {
+                // API callers without a tracked state and non-engineers keep the vertical tower:
+                // only a tracked engineer has the hold goal that keeps it on a stair step.
+                if (tryAttack(mob, sx, sy + 1, sz) || tryAttack(mob, sx, sy + 2, sz)) {
+                    return;
+                }
+                if (!builder || !canStand(mob, sx, sy + 1, sz)) {
+                    return;
+                }
+                // A block straight above the mob makes a one wide pillar only the mob itself could
+                // climb. It is only placed when the rest of the militia can step onto it from the
+                // side, otherwise the step goes to the side like the engineer's staircase.
+                if (!hasSideNeighbour(sx, sy, sz)) {
+                    bridge(mob, state, sx + xd, sy, sz + zd);
+                    return;
+                }
+                // Place the step first: a failed placement (cooldown, protected block, ...) must not
+                // leave the mob floating one block higher.
+                if (bridge(mob, state, sx, sy, sz)) {
+                    // The old path was computed for the previous height, so drop it and let the next
+                    // navigation update start from the new position.
+                    mob.getNavigator().clearPath();
+                    mob.setPositionAndUpdate(sx + 0.5D, sy + 1, sz + 0.5D);
+                }
                 return;
             }
-            if (!builder || !canStand(mob, sx, sy + 1, sz)) {
-                return;
-            }
-            // Place the step first: a failed placement (cooldown, protected block, ...) must not
-            // leave the mob floating one block higher.
-            if (bridge(mob, state, sx, sy, sz)) {
-                // The old path was computed for the previous height, so drop it and let the next
-                // navigation update start from the new position.
-                mob.getNavigator().clearPath();
-                mob.setPositionAndUpdate(sx + 0.5D, sy + 1, sz + 0.5D);
-            }
+            climbStep(mob, state, sx, sy, sz, tx, tz);
             return;
+        }
+
+        if (state != null && state.climbing) {
+            // The target is no longer above the mob: the staircase is not needed any more and the
+            // normal digging/bridging/navigation behaviour takes over again.
+            state.resetClimb();
+            state.nextNav = 0L;
         }
 
         if (dy > 0) {
@@ -159,11 +208,258 @@ public class MilitiaDigger extends MilitiaDiggerBase {
     }
 
     /**
+     * Builds and climbs one step of the engineers' staircase: one block up and one block to the
+     * side, so the rest of the militia can follow the engineer up.
+     *
+     * <p>Every step block is one of the four horizontal neighbours of the block the mob stands on
+     * and one block higher. Diagonal steps and cube corners are never used, a mob cannot walk
+     * diagonally, and the mob never builds straight above itself: that one wide pillar would leave
+     * the rest of the militia behind.</p>
+     *
+     * <p>The step leads straight towards the target's column while the mob is farther than one cell
+     * away from it and circles that column afterwards, so a moving target never pulls the staircase
+     * off the block the mob stands on. Blocks in the way are dug through, one hit per dig pass, like
+     * the normal digging, so a thick platform is worked through instead of cancelling the climb;
+     * protected blocks end the attempt when the hold goal times out.</p>
+     *
+     * <p>The mob walks onto each step by itself (a normal one block jump). Only when it does not make
+     * it up within {@link #CLIMB_WALK_TIMEOUT} it is put onto the block it just placed, which is a
+     * neighbouring column of the block it stands on.</p>
+     */
+    private void climbStep(EntityLiving mob, MilitiaAttacker state, int sx, int sy, int sz,
+            int tx, int tz) {
+        long now = this.sw.getWorld().getTotalWorldTime();
+        if (!state.climbing) {
+            // The gap under a falling mob was bridged above, so the feet level has solid ground.
+            state.climbing = true;
+            state.climbStepReady = false;
+            state.climbStandX = sx;
+            state.climbStandY = sy - 1;
+            state.climbStandZ = sz;
+            state.climbPrevX = sx;
+            state.climbPrevZ = sz;
+            state.climbTimeout = now + CLIMB_HOLD_TIMEOUT;
+            state.climbWalkTimeout = 0L;
+            // The hold goal starts on the next AI setup pass (up to three ticks), so stop the mob
+            // right away: its melee goal must not walk it off the step it is standing on.
+            holdInPlace(mob);
+        }
+
+        if (state.climbStepReady) {
+            if (isOnBlock(mob, state.climbStepX, state.climbStepY + 1, state.climbStepZ)) {
+                // Arrived: the step the mob just climbed is the block it stands on now.
+                arrivedOnClimbStep(state);
+                state.climbTimeout = now + CLIMB_HOLD_TIMEOUT;
+                return;
+            }
+            if (now < state.climbWalkTimeout) {
+                // Still walking onto the placed step, the navigator and the hold goal own the mob.
+                return;
+            }
+            int px = MathHelper.floor(mob.posX);
+            int py = MathHelper.floor(mob.posY);
+            int pz = MathHelper.floor(mob.posZ);
+            boolean near = Math.abs(px - state.climbStepX) <= 1
+                    && Math.abs(pz - state.climbStepZ) <= 1
+                    && Math.abs(py - (state.climbStepY + 1)) <= 1;
+            if (!near || !canStand(mob, state.climbStepX, state.climbStepY + 1, state.climbStepZ)) {
+                // The step became unusable while the mob was on its way, or the mob left the
+                // staircase (pushed off, fell): drop the climb and let the next pass start over.
+                if (MonsterMilitiaConfig.debug) {
+                    MonsterMilitiaMod.LOGGER.debug("{} lost its stair step at x={} y={} z={}",
+                            mob.getName(), state.climbStepX, state.climbStepY, state.climbStepZ);
+                }
+                state.resetClimb();
+                state.climbDirection = -state.climbDirection;
+                state.nextNav = 0L;
+                return;
+            }
+            // The mob does not make it up by itself (pushed off, jump blocked): put it onto the step
+            // it built. That step is the neighbouring column of the block it stands on, so this is a
+            // one block hop and never a teleport through a block or over a gap.
+            mob.getNavigator().clearPath();
+            mob.setPositionAndUpdate(state.climbStepX + 0.5D, state.climbStepY + 1,
+                    state.climbStepZ + 0.5D);
+            arrivedOnClimbStep(state);
+            state.climbTimeout = now + CLIMB_HOLD_TIMEOUT;
+            return;
+        }
+
+        if (!isOnBlock(mob, state.climbStandX, state.climbStandY + 1, state.climbStandZ)) {
+            // Half way to the next step (or pushed off the staircase): prepare nothing, the next step
+            // would not be a neighbour of the block the mob stands on any more.
+            return;
+        }
+
+        // The step level is taken from the block the mob stands on, never from its live position: a
+        // mob that is still rising must not shift the whole staircase a block down.
+        int bx = state.climbStandX;
+        int by = state.climbStandY + 1;
+        int bz = state.climbStandZ;
+        int[] step = stairStep(state, bx, bz, tx, tz);
+        int nx = step[0];
+        int nz = step[1];
+
+        if (!canStand(mob, nx, by + 1, nz)) {
+            // Open the head room of the next step, one block per pass like the normal digging.
+            if (digHeadroom(mob, nx, by + 1, nz)) {
+                state.climbTimeout = now + CLIMB_HOLD_TIMEOUT;
+            }
+            if (!canStand(mob, nx, by + 1, nz)) {
+                return;
+            }
+        }
+        if (!isPassable(nx, by, nz) && !isFullCube(nx, by, nz)) {
+            // A fence, slab or similar cannot carry the mob at full step height: dig it and place a
+            // full step block in the next pass.
+            if (tryAttack(mob, nx, by, nz)) {
+                state.climbTimeout = now + CLIMB_HOLD_TIMEOUT;
+            }
+            return;
+        }
+        if (isPassable(nx, by, nz) && !bridge(mob, state, nx, by, nz)) {
+            // The step waits for bridge_interval or a protected block: the hold goal keeps the mob
+            // on its current step and gives up after CLIMB_HOLD_TIMEOUT.
+            return;
+        }
+
+        // The step is ready: the mob walks onto it by itself, the hold goal only keeps the melee goal
+        // away until it arrives.
+        state.climbStepX = nx;
+        state.climbStepY = by;
+        state.climbStepZ = nz;
+        state.climbStepReady = true;
+        state.climbWalkTimeout = now + CLIMB_WALK_TIMEOUT;
+        state.climbTimeout = now + CLIMB_HOLD_TIMEOUT;
+        mob.getNavigator().clearPath();
+        mob.getNavigator().tryMoveToXYZ(nx + 0.5D, by + 1, nz + 0.5D, 1.0D);
+    }
+
+    /**
+     * @return the horizontal destination of the next stair step: one of the four horizontal
+     *         neighbours of the block the mob stands on, one block higher.
+     *
+     *         <p>Farther than one cell from the target's column the step goes straight towards the
+     *         target along the dominant axis. Next to the column the engineer circles it: the last
+     *         step direction is turned by 90 degrees (the way given by
+     *         {@link MilitiaAttacker#climbDirection}) until the candidate is neither the target's own
+     *         cell nor the block the mob came from. Every candidate is an orthogonal neighbour of
+     *         {@code (sx, sz)}, so a step can never leave a gap, never cut a cube corner and never
+     *         land two blocks away.</p>
+     */
+    private static int[] stairStep(MilitiaAttacker state, int sx, int sz, int tx, int tz) {
+        int dx = tx - sx;
+        int dz = tz - sz;
+        if (Math.max(Math.abs(dx), Math.abs(dz)) > 1) {
+            // Straight towards the target's column along one axis: no diagonal, no cube corner.
+            if (Math.abs(dx) >= Math.abs(dz)) {
+                return new int[]{sx + Integer.signum(dx), sz};
+            }
+            return new int[]{sx, sz + Integer.signum(dz)};
+        }
+
+        // Next to the column: keep circling it. The heading comes from the last step of this mob, so
+        // the staircase stays where the engineer is instead of jumping around a moving target.
+        int hx = state.climbStandX - state.climbPrevX;
+        int hz = state.climbStandZ - state.climbPrevZ;
+        if (hx == 0 && hz == 0) {
+            // First step next to the column: the direction the climb was started in.
+            hx = state.climbDirection;
+        }
+        for (int i = 0; i < CLIMB_SIDES.length; i++) {
+            int cx = sx + hx;
+            int cz = sz + hz;
+            // Only the cells around the target's column: an orthogonal step can walk that ring all
+            // the way round, and a step two cells away would be undone by the next pass.
+            boolean onRing = Math.abs(cx - tx) <= 1 && Math.abs(cz - tz) <= 1;
+            boolean targetCell = cx == tx && cz == tz;
+            boolean previousCell = cx == state.climbPrevX && cz == state.climbPrevZ;
+            if (onRing && !targetCell && !previousCell) {
+                return new int[]{cx, cz};
+            }
+            // Turn by 90 degrees: clockwise for 1, the other way for -1.
+            int rotatedX = -hz * state.climbDirection;
+            int rotatedZ = hx * state.climbDirection;
+            hx = rotatedX;
+            hz = rotatedZ;
+        }
+        // Unreachable in practice (the loop rejects at most two of the four sides): step sideways
+        // instead of ever returning the mob's own cell.
+        if (Math.abs(dx) > Math.abs(dz)) {
+            return new int[]{sx + Integer.signum(dx), sz};
+        }
+        if (dz != 0) {
+            return new int[]{sx, sz + Integer.signum(dz)};
+        }
+        return new int[]{sx + state.climbDirection, sz};
+    }
+
+    /** Marks the prepared step as reached: it becomes the block the mob stands on. */
+    private static void arrivedOnClimbStep(MilitiaAttacker state) {
+        state.climbPrevX = state.climbStandX;
+        state.climbPrevZ = state.climbStandZ;
+        state.climbStandX = state.climbStepX;
+        state.climbStandY = state.climbStepY;
+        state.climbStandZ = state.climbStepZ;
+        state.climbStepReady = false;
+        state.climbWalkTimeout = 0L;
+    }
+
+    /** @return whether the mob's feet are on the given block, {@code y} is the feet level */
+    private static boolean isOnBlock(EntityLiving mob, int x, int y, int z) {
+        return mob.onGround
+                && Math.abs(mob.posX - (x + 0.5D)) <= 0.5D
+                && Math.abs(mob.posZ - (z + 0.5D)) <= 0.5D
+                && Math.abs(mob.posY - y) < 0.2D;
+    }
+
+    /**
+     * @return whether one of the four horizontal neighbours of the block is a full block on the same
+     *         level, i.e. whether the rest of the militia could step onto a block placed there from
+     *         the side. A block straight above a mob without such a neighbour is a one wide pillar
+     *         only the mob itself can climb.
+     */
+    private boolean hasSideNeighbour(int x, int y, int z) {
+        for (int[] side : CLIMB_SIDES) {
+            if (isFullCube(x + side[0], y, z + side[1])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Digs the head room of the next stair step, one block per dig pass.
+     *
+     * @return whether the block took damage, i.e. the climb is making progress
+     */
+    private boolean digHeadroom(EntityLiving mob, int x, int y, int z) {
+        int height = Math.max(1, MathHelper.ceil(mob.height));
+        for (int i = 0; i < height; i++) {
+            if (!isPassable(x, y + i, z)) {
+                return tryAttack(mob, x, y + i, z);
+            }
+        }
+        return false;
+    }
+
+    /** @return whether the block is a full cube that can carry the next stair step */
+    private boolean isFullCube(int x, int y, int z) {
+        World world = this.sw.getWorld();
+        BlockPos pos = new BlockPos(x, y, z);
+        if (!world.isBlockLoaded(pos)) {
+            return false;
+        }
+        IBlockState blockState = world.getBlockState(pos);
+        return blockState.isFullCube();
+    }
+
+    /**
      * Drives one dig pass of a bridge crossing: places the next block and walks the mob onto it.
      *
      * <p>The mob is never left alone between two blocks. While the next block is not placed yet
      * (its {@code bridge_interval} did not pass, the block is protected, ...) the state stays in
-     * the waiting mode: {@code bridgePlaced} is {@code false} and the bridge goal of the mob holds
+     * the waiting mode: {@code bridgePlaced} is {@code false} and the hold goal of the mob holds
      * it on the last solid block. Only after a successful placement the step is handed to the
      * navigator. The crossing ends as soon as the column ahead is walkable again.</p>
      */

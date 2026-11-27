@@ -266,10 +266,10 @@ public class MilitiaWorld {
 
     /**
      * Hands the tracked mobs back to their vanilla AI when the active time is over: the injected
-     * target goals and the bridge goal are removed, a running crossing is stopped and the targets
-     * the militia picked are dropped. The gear a mob already received stays - the militia sleeps, it
-     * does not disarm itself. Everything is added again by {@link #addGoals()} on the next
-     * activation.
+     * target goals and the hold goal are removed, a running crossing or stair climb is stopped and
+     * the targets the militia picked are dropped. The gear a mob already received stays - the
+     * militia sleeps, it does not disarm itself. Everything is added again by {@link #addGoals()} on
+     * the next activation.
      */
     private void goDormant() {
         for (int i = 0, size = this.attackers.size(); i < size; i++) {
@@ -283,6 +283,7 @@ public class MilitiaWorld {
             if (state != null) {
                 state.seenTarget = null;
                 state.resetBridge();
+                state.resetClimb();
             }
             MilitiaEvents.removeMilitiaGoals(mob);
             mob.setAttackTarget(null);
@@ -314,8 +315,8 @@ public class MilitiaWorld {
         if (MonsterMilitiaConfig.isActiveNow(this.world)) {
             MilitiaEquipment.equipBuilderBlock(mob, state);
         }
-        // A reload may have enabled or disabled inject_vanilla_goals or attack_animals. The bridge
-        // goal is synced by the same call, so a role change also stops a running crossing.
+        // A reload may have enabled or disabled inject_vanilla_goals or attack_animals. The hold
+        // goal is synced by the same call, so a role change also stops a running crossing or climb.
         if (MonsterMilitiaConfig.isModEnabled()) {
             MilitiaEvents.addMilitiaGoals(mob);
         } else {
@@ -466,10 +467,15 @@ public class MilitiaWorld {
                     // mobGriefing and kills the creeper, so the militia trades one mob for a hole.
                     this.digger.igniteCreeper((EntityCreeper) mob);
                 }
+            } else if (state.climbing) {
+                // A walkable route (or no digging permission) exists again: the engineer leaves the
+                // staircase and the normal navigation takes it to the target.
+                state.resetClimb();
+                state.nextNav = 0L;
             }
         }
 
-        if (!state.bridging && now >= state.nextNav) {
+        if (!state.bridging && !state.climbing && now >= state.nextNav) {
             state.nextNav = now + (hot ? MonsterMilitiaConfig.navInterval : coldDelay);
             double dx = target.posX - mob.posX;
             double dz = target.posZ - mob.posZ;

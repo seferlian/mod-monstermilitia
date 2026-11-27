@@ -125,7 +125,7 @@ Changing the file while the game runs is applied on the next config (re)load.
 | `hot_radius` | `64` | Mobs this close to a player (or to their own target) are processed every tick |
 | `cold_interval` | `30` | Ticks between updates of mobs outside `hot_radius` |
 | `dig_interval` | `8` | Ticks between digging attempts of one mob |
-| `bridge_interval` | `20` | Ticks between two bridge blocks of one mob |
+| `bridge_interval` | `20` | Ticks between two bridge blocks or stair steps of one mob |
 | `target_search_interval` | `10` | Ticks between target searches of a hot mob |
 | `nav_interval` | `10` | Ticks between navigation updates |
 | `burn_interval` | `20` | Ticks between daylight burn damage ticks |
@@ -611,9 +611,9 @@ Notes:
   is old enough.
 * Outside the active time the mobs are fully vanilla: an attacker keeps the gear it already got (the
   militia sleeps, it does not disarm itself), but it receives nothing new - no weapon, no armor, no
-  bridge block - and its injected target goals and bridge goal are removed, a running crossing is
-  stopped and its militia target is dropped. Everything comes back on the first active tick, together
-  with the equipment roll that was skipped while the militia slept.
+  bridge block - and its injected target goals and hold goal are removed, a running crossing or
+  stair climb is stopped and its militia target is dropped. Everything comes back on the first
+  active tick, together with the equipment roll that was skipped while the militia slept.
 * Attackers and targets are registered through the entity join, chunk load/unload and death events;
   every 100 ticks a reconcile pass repairs anything that was missed (e.g. entities that were
   already loaded when the world state was created).
@@ -671,6 +671,24 @@ Notes:
   down. When the crossing makes no progress for about ten seconds (the block ahead is protected,
   the step cannot be reached, ...) the mob gives up, drops its target and looks for a new one, so
   it cannot be held on one spot forever.
+* A target that is higher than one block is reached with a staircase instead of the old straight
+  tower: an engineer builds one block up and one block to the side, so every step is a normal one
+  block jump with a cleared head room and the rest of the militia can follow it up. Every step block
+  goes onto one of the **four orthogonal neighbours** of the block the engineer stands on: no
+  diagonal steps, no cube corners (a mob does not walk diagonally) and never a block straight above
+  the engineer, unless there already is a block beside that spot on the same level - a one wide
+  pillar would leave the rest of the militia behind. The step goes straight towards the target's
+  column while the mob is farther than one cell away from it and circles that column along the same
+  four sides once it is inside (clockwise by default, the other way around after a failed attempt),
+  so the staircase keeps up with a moving target without ever leaving the neighbourhood of the
+  engineer's own block. Blocks in the way are dug through like on any other route (protected and
+  unbreakable blocks are left alone), a thick platform is worked through hit by hit. The engineer
+  climbs every step by itself; the same priority `0` movement goal that holds a bridging mob only
+  keeps the melee goal muted while it walks and puts the mob onto the step it just placed - a
+  neighbouring block, never through a wall or over a gap - solely when it does not make it up within
+  three seconds. The climb ends as soon as a walkable route to the target exists or the target is no
+  longer above the mob; a climb that cannot prepare a step for ten seconds stops for a moment, keeps
+  its target and tries again.
 * Creepers are never engineers, even when they are added to `included_builders`: a creeper
   that cannot reach its target walks up to the obstacle and ignites while `creepers_explode_walls`
   is enabled. The explosion is the vanilla one (30 tick fuse, swelling animation, primed sound,
