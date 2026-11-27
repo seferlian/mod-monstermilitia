@@ -1,5 +1,8 @@
 # Monster Militia
 
+[![Build](https://github.com/seferlian/mod-monstermilitia/actions/workflows/build.yml/badge.svg)](https://github.com/seferlian/mod-monstermilitia/actions/workflows/build.yml)
+[![License: PolyForm Shield 1.0.0](https://img.shields.io/badge/license-PolyForm%20Shield%201.0.0-blue)](LICENSE)
+
 Monster Militia is a hostile-mob overhaul for Minecraft 1.12.2. Vanilla mobs stop wandering around
 and start working together: a zombie that hears you digs through the wall you are hiding behind, a
 skeleton shoots from a tower it reached over a bridge of its own planks, a creeper opens the wall of
@@ -16,8 +19,10 @@ equipment pool is, and whether other mods may veto block breaking or placing.
 The mod targets **Minecraft 1.12.2 / Forge 14.23.5.2847** and builds with
 [RetroFuturaGradle](https://github.com/GTNewHorizons/RetroFuturaGradle).
 
-* Gradle 8.8 itself runs on **Java 21** (pinned via `org.gradle.java.home` in `gradle.properties`),
-  while the mod is compiled with a **Java 8** toolchain (`java.toolchain` in `build.gradle`).
+* Gradle 8.8 itself runs on **Java 17+**: locally the launcher JVM is picked by `dev.bat`, in CI by
+  `actions/setup-java`. The mod is compiled with a **Java 8** toolchain (`java.toolchain` in
+  `build.gradle`) that Gradle provisions automatically through the foojay resolver declared in
+  `settings.gradle`, so no JDK 8 has to be installed by hand.
 * `gradlew build` produces `build/libs/monstermilitia-1.12.2-1.0.0.jar` — already reobfuscated,
   ready to be dropped into a `mods/` folder.
 * `gradlew runClient` starts the dev client (config is written to `run/config/monstermilitia.cfg`),
@@ -648,6 +653,49 @@ The tick loop is written to scale with the number of *nearby* mobs, not with the
   partial damage regenerates instead of surviving forever.
 * The role lists (`included_builders`, `enable_xray_for`,
   `excluded_surface_attackers`) are resolved once per mob and only recomputed after a config reload.
+
+## Building and releases
+
+The build is the same everywhere - no machine-specific paths are committed:
+
+```bat
+dev.bat build          :: local Windows checkout -> build/libs/monstermilitia-1.12.2-1.0.0.jar
+```
+
+```sh
+./gradlew build        # local Linux/macOS checkout, or CI
+```
+
+* `build/libs/monstermilitia-1.12.2-1.0.0.jar` is reobfuscated (`reobfJar` is a finalizer of `jar`)
+  and can be dropped straight into `mods/`; the `...-dev.jar` next to it is the un-reobfuscated
+  development jar and is not meant for players.
+* CI: [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on every push to `main`, on
+  pull requests and manually (`workflow_dispatch`). It builds on Ubuntu with JDK 21, lets Gradle
+  download the Java 8 toolchain, and uploads the reobfuscated jar as the `monstermilitia-jar`
+  artifact of the run.
+* Release: push a tag, for example `git tag -a v1.0.0 -m "Monster Militia 1.0.0"` followed by
+  `git push origin v1.0.0`. The same workflow then creates a GitHub Release with generated release
+  notes and attaches the jar to it.
+
+## License
+
+Monster Militia is distributed under the
+[PolyForm Shield License 1.0.0](https://polyformproject.org/licenses/shield/1.0.0). The full text is
+in [`LICENSE`](LICENSE) and travels inside every built jar as `META-INF/LICENSE`.
+
+In short:
+
+* You may read, modify and redistribute the code, including forks and add-ons.
+* You may **not** use it to provide a product that competes with Monster Militia or with another
+  product the licensor provides using it.
+* Every copy you distribute must keep these terms (or the URL above) and the notice line below.
+
+```
+Required Notice: Copyright 2025-2026 Seferlian (https://github.com/seferlian)
+```
+
+Minecraft and Forge are not part of this repository and keep their own licenses; the optional
+HBM's Nuclear Tech compatibility layer only links against that mod at runtime.
 
 
 

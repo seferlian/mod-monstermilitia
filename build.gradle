@@ -86,6 +86,12 @@ tasks.named('processResources', ProcessResources).configure {
 }
 
 tasks.named('jar', Jar).configure {
+    // The project is licensed under the PolyForm Shield License 1.0.0, whose 'Notices'
+    // section requires every distributed copy to carry the terms. Forge does not unpack
+    // a mod jar, so the file has to travel inside the archive as META-INF/LICENSE.
+    from('LICENSE') {
+        into 'META-INF'
+    }
     manifest {
         attributes(
             'Specification-Title': modName,

@@ -1,0 +1,78 @@
+name: Build
+
+# Builds the mod on every push/PR and uploads the finished (reobfuscated) jar as a run
+# artifact. Pushing a tag such as v1.0.0 additionally creates a GitHub Release with the
+# same jar attached.
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed to create the release for a tag
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # 1. Sources
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Gradle 8.8 and RetroFuturaGradle run on Java 17+. The mod itself is compiled by
+      # the Java 8 toolchain declared in build.gradle; JDK 8 does not have to be installed,
+      # Gradle downloads it through the foojay resolver configured in settings.gradle.
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # 3. Cache of Gradle, RFG (Minecraft/Forge/MCP) and the provisioned toolchains:
+      # without it every run downloads and decompiles Minecraft again.
+      - name: Cache Gradle and RetroFuturaGradle caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.gradle/jdks
+          key: ${{ runner.os }}-gradle-${{ hashFiles('build.gradle', 'settings.gradle', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      # 4. gradlew is tracked without the executable bit, which breaks on Linux
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      # 5. build -> reobfJar (finalizedBy in build.gradle): build/libs then holds a jar with
+      # production (SRG) names, ready for a mods/ folder
+      - name: Build with Gradle
+        run: ./gradlew build --no-daemon --console=plain
+
+      # 6. build/libs holds two files: ...-dev.jar (development only) and ...jar (reobfuscated).
+      # Only the second one is a distributable mod jar.
+      - name: Collect the reobfuscated jar
+        run: |
+          mkdir -p dist
+          find build/libs -maxdepth 1 -name '*.jar' ! -name '*-dev.jar' -exec cp -v {} dist/ \;
+          ls -l dist
+
+      - name: Upload jar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: monstermilitia-jar
+          path: dist/*.jar
+          if-no-files-found: error
+
+      # 7. Tag v1.0.0 -> GitHub Release carrying the same jar
+      - name: Create release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.jar
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
