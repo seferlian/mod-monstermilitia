@@ -1,0 +1,266 @@
+package com.monstermilitia.compat.ntm;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.function.BiConsumer;
+
+import com.hbm.entity.grenade.EntityGrenadeBouncyGeneric;
+import com.hbm.entity.grenade.EntityGrenadeImpactGeneric;
+import com.hbm.entity.grenade.EntityGrenadeUniversal;
+import com.hbm.items.weapon.ItemGenericGrenade;
+import com.hbm.items.weapon.grenade.ItemGrenadeUniversal;
+import com.hbm.items.weapon.sedna.BulletConfig;
+import com.hbm.items.weapon.sedna.GunConfig;
+import com.hbm.items.weapon.sedna.ItemGunBaseNT;
+import com.hbm.items.weapon.sedna.ItemGunBaseNT.GunState;
+import com.hbm.items.weapon.sedna.ItemGunBaseNT.LambdaContext;
+import com.hbm.items.weapon.sedna.Receiver;
+import com.hbm.items.weapon.sedna.mags.IMagazine;
+import com.hbm.items.weapon.sedna.mags.MagazineInfinite;
+import com.hbm.items.weapon.sedna.mags.MagazineSingleTypeBase;
+import com.monstermilitia.MonsterMilitiaConfig;
+import com.monstermilitia.MonsterMilitiaMod;
+import com.monstermilitia.world.MilitiaAttacker;
+
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLiving;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.inventory.EntityEquipmentSlot;
+import net.minecraft.inventory.IInventory;
+import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.EnumHand;
+import net.minecraft.util.SoundEvent;
+import net.minecraft.world.World;
+
+/**
+ * Fires the gun of the main hand and throws the grenade of the off hand of an attacker.
+ *
+ * <p>Both actions are limited by their own config interval and range ({@code ntm_gun_interval},
+ * {@code ntm_gun_range}, {@code ntm_grenade_interval}, {@code ntm_grenade_range}) and by the item
+ * the mob carries: the compat never hands a weapon out by itself, see
+ * {@link com.monstermilitia.equipment.MilitiaEquipment}. A mob keeps its melee weapon only in the main
+ * hand, the off hand is the throwing hand, exactly like the vanilla pearl and charge attacks of
+ * {@link com.monstermilitia.combat.MilitiaCombatItems}.</p>
+ *
+ * <p>A shot goes through the fire lambda of the gun ({@code Receiver#getOnFire}), so every gun keeps
+ * its own projectiles, damage, spread and animations. Only what a player normally provides is added
+ * here: the gun is aimed at the target and readied (the state machine of the gun does not run on a
+ * mob, its items are never ticked), the magazine is refilled (a mob carries no ammo items) and the
+ * fire sound is played at the mob (the NTM plays it in the click handler of the gun, which a mob
+ * never triggers).</p>
+ */
+final class NtmCombat {
+
+    /** Closest distance a grenade is thrown at, closer the mob simply hits with its weapon. */
+    private static final double MIN_THROW_DISTANCE = 4.0D;
+    /** Inventory the fire lambdas search for ammo: always empty, so a shot costs the mob nothing. */
+    private static final IInventory AMMO = new InventoryBasic("monstermilitia_ntm", false, 1);
+    /**
+     * Guns whose fire lambda threw an exception, skipped for the rest of the session: one exotic gun
+     * must not disable the whole compat through the kill switch of {@link NtmCompat}. Cleared on
+     * every config reload.
+     */
+    private static final Set<String> FAILED_GUNS = new HashSet<>();
+
+    private NtmCombat() {
+    }
+
+    /** Forgets the guns that failed, a config reload may have fixed or removed them. */
+    static void reset() {
+        FAILED_GUNS.clear();
+    }
+
+    /**
+     * Runs the NTM attacks of one attacker. Called from the hot update of the world tick next to the
+     * vanilla item attacks, so the mob only pays for the checks while it has a target.
+     *
+     * @param now current world tick
+     */
+    static void update(EntityLiving mob, EntityLivingBase target, MilitiaAttacker state, long now) {
+        World world = mob.world;
+        if (world == null || world.isRemote || target == null || !target.isEntityAlive()) {
+            return;
+        }
+        double distance = mob.getDistance(target);
+        if (distance <= MonsterMilitiaConfig.ntmGunRange && now >= state.nextNtmGun
+                && fireGun(mob, target, missRoll(mob))) {
+            state.nextNtmGun = now + MonsterMilitiaConfig.ntmGunInterval;
+        }
+        if (distance > MIN_THROW_DISTANCE && distance <= MonsterMilitiaConfig.ntmGrenadeRange
+                && now >= state.nextNtmGrenade && throwGrenade(mob, target)) {
+            state.nextNtmGrenade = now + MonsterMilitiaConfig.ntmGrenadeInterval;
+        }
+    }
+
+    /** @return whether the next shot is rolled as a miss ({@code ntm_gun_miss_chance}) */
+    private static boolean missRoll(EntityLiving mob) {
+        float chance = MonsterMilitiaConfig.ntmGunMissChance;
+        return chance > 0.0F && mob.getRNG().nextDouble() < (double) chance;
+    }
+
+    /**
+     * Fires the gun of the main hand once.
+     *
+     * @param miss whether the shot is rolled as a miss ({@code ntm_gun_miss_chance}); the gun fires
+     *        anyway, only the aim is shifted next to the target
+     * @return whether the gun fired
+     */
+    private static boolean fireGun(EntityLiving mob, EntityLivingBase target, boolean miss) {
+        ItemStack gun = mob.getItemStackFromSlot(EntityEquipmentSlot.MAINHAND);
+        Receiver receiver = NtmEquipment.findReceiver(gun);
+        if (receiver == null) {
+            return false;
+        }
+        String id = String.valueOf(gun.getItem().getRegistryName());
+        if (FAILED_GUNS.contains(id)) {
+            return false;
+        }
+        GunConfig config = ((ItemGunBaseNT) gun.getItem()).getConfig(gun, 0);
+        BiConsumer<ItemStack, LambdaContext> onFire = receiver.getOnFire(gun);
+        if (config == null || onFire == null) {
+            return false;
+        }
+        // The game only ticks the items of a player inventory, so the state machine of the gun does
+        // not run on a mob: a stack that was never used starts out as DRAWING, and the fire lambdas
+        // that go through the click handler of the gun only shoot an idle gun. The mob therefore
+        // readies the gun itself, the pace comes from ntm_gun_interval instead of the gun timer.
+        if (ItemGunBaseNT.getState(gun, 0) != GunState.IDLE) {
+            ItemGunBaseNT.setState(gun, 0, GunState.IDLE);
+        }
+        // The projectile of the gun leaves along the view axis of the shooter, and the fire lambda
+        // only knows the rotation of the entity - so the mob is turned before it pulls the trigger.
+        // A shot that is rolled as a miss is aimed past the target instead of at it.
+        if (miss) {
+            NtmProjectiles.aimMiss(mob, target);
+        } else {
+            NtmProjectiles.aim(mob, target);
+        }
+        if (!prepare(receiver, gun)) {
+            return false;
+        }
+        try {
+            onFire.accept(gun, new LambdaContext(config, mob, AMMO, 0));
+        } catch (RuntimeException e) {
+            FAILED_GUNS.add(id);
+            MonsterMilitiaMod.LOGGER.warn("Monster Militia: the NTM gun '{}' cannot be fired by "
+                    + "a mob, it is skipped until the config is reloaded", id, e);
+            return false;
+        }
+        // The shot used up a round of the magazine, so it is filled for the next one.
+        prepare(receiver, gun);
+        playFireSound(mob, receiver, gun);
+        mob.swingArm(EnumHand.MAIN_HAND);
+        return true;
+    }
+
+    /**
+     * Throws the grenade of the off hand at the target, aimed ballistically like the vanilla charge
+     * of {@link com.monstermilitia.combat.MilitiaCombatItems}: the projectile is in the air for about one
+     * tick per block and the vertical speed compensates the gravity it loses on the way.
+     *
+     * @return whether a grenade was thrown
+     */
+    private static boolean throwGrenade(EntityLiving mob, EntityLivingBase target) {
+        ItemStack offhand = mob.getItemStackFromSlot(EntityEquipmentSlot.OFFHAND);
+        if (!NtmEquipment.isConfiguredGrenade(offhand)) {
+            return false;
+        }
+        World world = mob.world;
+        // The thrower constructors of the NTM place the grenade relative to the look direction of the
+        // mob, so it is turned towards the target like it is for a shot.
+        NtmProjectiles.aim(mob, target);
+        Entity grenade = spawnGrenade(world, mob, offhand);
+        if (grenade == null || !NtmProjectiles.lob(mob, target, grenade)) {
+            return false;
+        }
+        mob.swingArm(EnumHand.OFF_HAND);
+        if (!MonsterMilitiaConfig.infiniteCombatItems) {
+            offhand.shrink(1);
+        }
+        return true;
+    }
+
+    /**
+     * Creates the entity of a configured grenade. The universal grenade of the NTM CE and the legacy
+     * generic ones ({@code stick_dynamite}, ...) each have their own entity, and an impact grenade
+     * has to be told apart from a bouncing one by its fuse.
+     *
+     * @return the entity, {@code null} for a grenade this compat does not know
+     */
+    private static Entity spawnGrenade(World world, EntityLiving mob, ItemStack stack) {
+        if (stack.getItem() instanceof ItemGrenadeUniversal) {
+            // The two argument constructor only copies the grenade data, the thrower and the
+            // position are set here - the four argument one wants a player.
+            EntityGrenadeUniversal grenade = new EntityGrenadeUniversal(world, stack);
+            grenade.setThrower(mob);
+            grenade.setPosition(mob.posX, mob.posY + (double) mob.getEyeHeight() - 0.1D, mob.posZ);
+            return grenade;
+        }
+        if (stack.getItem() instanceof ItemGenericGrenade) {
+            ItemGenericGrenade item = (ItemGenericGrenade) stack.getItem();
+            if (ItemGenericGrenade.getFuseTicks(item) < 0) {
+                // A negative fuse means the grenade goes off on impact instead of on a timer.
+                EntityGrenadeImpactGeneric grenade =
+                        new EntityGrenadeImpactGeneric(world, mob, EnumHand.OFF_HAND);
+                grenade.setType(item);
+                return grenade;
+            }
+            EntityGrenadeBouncyGeneric grenade =
+                    new EntityGrenadeBouncyGeneric(world, mob, EnumHand.OFF_HAND);
+            grenade.setType(item);
+            return grenade;
+        }
+        return null;
+    }
+
+    /**
+     * Makes the gun ready to fire: the magazine is filled (a mob carries no ammo items) and a stack
+     * that was never crafted by a player is given the standard ammo of the gun, its magazine would
+     * otherwise fall back to an unrelated bullet type.
+     *
+     * @return whether the gun can fire
+     */
+    private static boolean prepare(Receiver receiver, ItemStack gun) {
+        IMagazine<?> magazine = receiver.getMagazine(gun);
+        if (magazine == null) {
+            return false;
+        }
+        if (magazine instanceof MagazineInfinite) {
+            return true;
+        }
+        if (!(magazine instanceof MagazineSingleTypeBase)) {
+            return false;
+        }
+        MagazineSingleTypeBase singleType = (MagazineSingleTypeBase) magazine;
+        List<BulletConfig> accepted = singleType.acceptedBullets;
+        if (accepted == null || accepted.isEmpty()) {
+            return false;
+        }
+        if (!accepted.contains(singleType.getType(gun, AMMO))) {
+            // A stack that was never crafted by a player carries no bullet type, and the magazine
+            // would fall back to an unrelated one: the standard ammo of the gun is taken instead.
+            singleType.setType(gun, accepted.get(0));
+            if (!accepted.contains(singleType.getType(gun, AMMO))) {
+                return false;
+            }
+        }
+        magazine.setAmount(gun, magazine.getCapacity(gun));
+        return true;
+    }
+
+    /**
+     * Plays the fire sound of the gun at the mob: the NTM plays it in the click handler of the gun
+     * item, which only a player reaches, and the fire lambda itself is silent.
+     */
+    private static void playFireSound(EntityLiving mob, Receiver receiver, ItemStack gun) {
+        SoundEvent sound = receiver.getFireSound(gun);
+        if (sound == null) {
+            return;
+        }
+        mob.world.playSound(null, mob.posX, mob.posY, mob.posZ, sound,
+                mob.getSoundCategory(), receiver.getFireVolume(gun), receiver.getFirePitch(gun));
+    }
+}
+

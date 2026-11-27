@@ -1,0 +1,101 @@
+// Minecraft 1.12.2 build using RetroFuturaGradle (RFG) on a modern Gradle/JDK.
+// RFG resolves Forge 1.12.2-14.23.5.2847 and MCP stable-39 for mcVersion 1.12.2 by default,
+// so the Forge/MCP/asset caches of the other 1.12.2 projects on this machine are reused.
+plugins {
+    id 'java'
+    id 'com.gtnewhorizons.retrofuturagradle' version '1.4.9'
+}
+
+group = 'com.monstermilitia'
+version = '1.0.0'
+
+// Display name of the mod. The id is used for the config files (config/monstermilitia.cfg,
+// config/monstermilitia_equipment.cfg), for the mod list entry and by other mods.
+def modId = 'monstermilitia'
+def modName = 'Monster Militia'
+def targetMcVersion = '1.12.2'
+
+base {
+    archivesName = 'monstermilitia-1.12.2'
+}
+
+// The mod targets Java 8 (1.12.2 runtime); Gradle itself runs on Java 21 (see gradle.properties).
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(8)
+    }
+}
+
+minecraft {
+    mcVersion = targetMcVersion
+    username = 'Developer'
+    extraRunJvmArguments.add('-ea:com.monstermilitia')
+    extraRunJvmArguments.add('-Dforge.logging.console.level=debug')
+}
+
+// HBM's Nuclear Tech is an optional dependency: the compat module in com.monstermilitia.compat only
+// runs when the 'hbm' mod is loaded. Two editions of that mod exist with clashing class names and
+// different signatures, so only the Community Edition is compiled against here; the Extended
+// Edition layer (com.monstermilitia.compat.ntmee) reaches its classes by reflection and needs nothing
+// from this build. The deobfuscated dev jar is used for compiling only, so the mod stays installable
+// without NTM. Transitive dependencies of NTM (mixinbooter, JEI, AE2, ...) are not needed to compile
+// against its classes and would have to be resolved from repos this build does not know.
+repositories {
+    maven {
+        name = 'Warfactory'
+        url = 'https://repo.warfactory.co/releases'
+        // NTM publishes Gradle module metadata built on a Java 25 toolchain, which no Java 8
+        // consumer can select a variant from. The deobfuscated artifact is therefore fetched by
+        // plain Maven coordinates ('https://repo.warfactory.co/releases', same layout).
+        metadataSources {
+            artifact()
+        }
+    }
+}
+
+dependencies {
+    // dev-compile: deobfuscated (MCP) NTM classes without the runtime-only extras.
+    compileOnly('com.hbm:ntm-ce:2.6.1.0:dev-compile') {
+        transitive = false
+    }
+
+    // Dev-only runtime extras (NTM and its MixinBooter dependency), dropped into 'devmods/'.
+    // They have to be on the development classpath: FML loads 'FMLCorePlugin' classes only for
+    // jars it can see from the LaunchClassLoader, and jars found in run/mods are registered too
+    // late for that in a development environment. Nothing here ends up in the built mod jar.
+    runtimeOnly fileTree(dir: 'devmods', include: '*.jar')
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// Expand the build version into mcmod.info so the jar always reports the real version.
+// The expanded values are declared as inputs, otherwise a renamed mod would keep the cached file.
+tasks.named('processResources', ProcessResources).configure {
+    inputs.property 'version', project.version
+    inputs.property 'modid', modId
+    inputs.property 'modname', modName
+    inputs.property 'mcversion', targetMcVersion
+    filesMatching('mcmod.info') {
+        expand version: project.version,
+                mcversion: targetMcVersion,
+                modid: modId,
+                modname: modName
+    }
+}
+
+tasks.named('jar', Jar).configure {
+    manifest {
+        attributes(
+            'Specification-Title': modName,
+            'Specification-Vendor': 'Monster Militia',
+            'Specification-Version': '1',
+            'Implementation-Title': modName,
+            'Implementation-Version': project.version,
+            'Implementation-Vendor': 'Monster Militia'
+        )
+    }
+    // Reobfuscate the jar against production (SRG) names, so it works in a normal launcher.
+    finalizedBy 'reobfJar'
+}

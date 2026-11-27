@@ -1,0 +1,80 @@
+{
+    // Ctrl+Shift+B / "Tasks: Run Task" -> these entries.
+    // All of them go through dev.bat, which finds a JDK for the Gradle launcher.
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "MC: runClient (dev client 1.12.2)",
+            "type": "shell",
+            "command": "${workspaceFolder}\\dev.bat",
+            "args": [
+                "runClient"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "MC: runServer (dev server 1.12.2)",
+            "type": "shell",
+            "command": "${workspaceFolder}\\dev.bat",
+            "args": [
+                "runServer"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "MC: build (reobfuscated jar)",
+            "type": "shell",
+            "command": "${workspaceFolder}\\dev.bat",
+            "args": [
+                "build"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": "build",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "MC: clean",
+            "type": "shell",
+            "command": "${workspaceFolder}\\dev.bat",
+            "args": [
+                "clean"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        }
+    ]
+}

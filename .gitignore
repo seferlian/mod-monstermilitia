@@ -1,0 +1,41 @@
+# eclipse
+bin
+*.launch
+.settings
+.metadata
+.classpath
+.project
+
+# idea
+out
+*.ipr
+*.iws
+*.iml
+.idea
+
+# gradle
+build
+.gradle
+
+# other
+eclipse
+run
+run-*.log
+run.pid
+logs
+mods
+eula.txt
+
+# editor/agent state of a single developer machine (absolute JDK paths, personal rules)
+.vscode/settings.json
+.clinerules
+
+# dev-only runtime mods (NTM + MixinBooter + CTM), see README
+devmods
+
+# RFG/gradle local state
+local.properties
+
+# build log of the verification runs (dev.bat <task> > build-out.txt)
+build-out.txt
+

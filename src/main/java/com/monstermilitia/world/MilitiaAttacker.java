@@ -1,0 +1,138 @@
+package com.monstermilitia.world;
+
+import net.minecraft.block.Block;
+import net.minecraft.entity.EntityLiving;
+import net.minecraft.entity.EntityLivingBase;
+
+/**
+ * Per mob militia state.
+ *
+ * <p>Mobs are registered once and then keep their state here, which avoids a per tick
+ * {@code loadedEntityList} scan. All timers are absolute world ticks, so a
+ * single subtraction is enough to decide whether a mob is due.</p>
+ *
+ * <p>The config dependent role flags ({@code included_builders}, {@code enable_xray_for},
+ * {@code excluded_surface_attackers}) are cached here as well: they used to be recomputed with a
+ * class list scan on every dig/navigation attempt. The cache is invalidated through
+ * {@link #rolesVersion} whenever the config is reloaded.</p>
+ */
+public final class MilitiaAttacker {
+
+    /** The managed mob, never {@code null}. */
+    public final EntityLiving mob;
+    /** Index inside the attacker list of the world, maintained by swap-remove. */
+    public int index;
+    /** Target requested through {@code addMilitiaMob}, used before the periodic search. */
+    public EntityLivingBase preferredTarget;
+    /**
+     * Most recent target the mob has seen.
+     *
+     * <p>Line of sight only decides which target is <em>picked</em>. Once a mob of the militia has
+     * seen a target it must not forget it again, but the vanilla target goals do exactly that: they
+     * drop the attack target after 60 ticks without a sight check and as soon as it leaves their
+     * follow range, and a wall or a sealed base produces both. The target is kept here until it
+     * dies, leaves the world, is no longer allowed by the config or leaves
+     * {@code aggro_range}/{@code aggro_vertical_range}, so the militia keeps digging towards the
+     * player it has seen. A newly seen target replaces the remembered one, the militia always hunts
+     * the most recent target.</p>
+     */
+    public EntityLivingBase seenTarget;
+    /** Next tick this mob is looked at (cold mobs are skipped until then). */
+    public long nextUpdate;
+    /** Next tick a new target may be searched. */
+    public long nextTargetSearch;
+    /** Next tick the mob may dig or bridge. */
+    public long nextDig;
+    /** Next tick the mob may place a bridge block ({@code bridge_interval}). */
+    public long nextBridge;
+    /** Whether a walkable path to the target existed on the last reachability probe. */
+    public boolean pathFree;
+    /** Next tick the reachability of the target is probed again (runs the vanilla path finder). */
+    public long nextPathCheck;
+    /** Next tick the navigation may be updated. */
+    public long nextNav;
+    /** Whether the mob ever had its position sampled for the stall detection. */
+    public boolean progressKnown;
+    /** Position the mob had at {@link #progressSince}, compared against its current position. */
+    public double progressX;
+    public double progressY;
+    public double progressZ;
+    /** Tick the mob was last seen at a different position while a walkable route existed. */
+    public long progressSince;
+    /** Next tick daylight burn damage may be applied. */
+    public long nextBurn;
+    /** Next tick the hot/cold classification is recomputed. */
+    public long nextHotCheck;
+    /** Whether the mob was close to a player (or to its target) on its last update. */
+    public boolean hot;
+
+    /**
+     * Whether the mob is crossing a bridge. While set, only the bridge goal may move it and the
+     * digger keeps the height unchanged, so a mob never walks off the last placed block.
+     */
+    public boolean bridging;
+    /** Whether the next block of the crossing was placed and may be walked on. */
+    public boolean bridgePlaced;
+    /** Column of the next bridge block, {@code y} is the block below the feet of the mob. */
+    public int bridgeX;
+    public int bridgeY;
+    public int bridgeZ;
+    /** Solid block the mob stands on while it waits for the next bridge block. */
+    public int bridgeStandX;
+    public int bridgeStandY;
+    public int bridgeStandZ;
+    /** Tick the current step/wait is given up (blocked block, unreachable step). */
+    public long bridgeTimeout;
+
+    /** Next tick the mob may throw an ender pearl ({@code ender_pearl_interval}). */
+    public long nextPearl;
+    /** Next tick the mob may spill a hazardous fluid bucket ({@code hazard_bucket_interval}). */
+    public long nextLava;
+    /** Next tick the mob may throw a lit TNT charge ({@code thrown_tnt_interval}). */
+    public long nextTnt;
+    /** Next tick the mob may fire the NTM gun in its main hand ({@code ntm_gun_interval}). */
+    public long nextNtmGun;
+    /** Next tick the mob may throw the NTM grenade in its off hand ({@code ntm_grenade_interval}). */
+    public long nextNtmGrenade;
+
+    /**
+     * Engineer: {@code included_builders} match that also won its {@code engineer_chance} roll,
+     * cached until the config version changes. Digging and building are one role, an engineer does
+     * both.
+     */
+    public boolean builder;
+    /**
+     * Block this mob builds its bridges with, picked from {@code bridge_blocks} when the mob is
+     * registered and re-picked on every config reload, so different engineers use different
+     * materials instead of one block for the whole world.
+     */
+    public Block bridgeBlock;
+    /** {@code enable_xray_for} match, only used while {@code xray_attacks} is on. */
+    public boolean xray;
+    /** {@code excluded_surface_attackers} match, cached until the config version changes. */
+    public boolean surfaceExcluded;
+    /** Config version the role flags were computed for, {@code -1} forces a refresh. */
+    public long rolesVersion = -1L;
+
+    MilitiaAttacker(EntityLiving mob, int index) {
+        this.mob = mob;
+        this.index = index;
+    }
+
+    /** @return whether the mob still belongs to its world and is alive */
+    public boolean isValid() {
+        return !this.mob.isDead && this.mob.isEntityAlive();
+    }
+
+    /**
+     * Leaves the bridge crossing state. The normal AI and navigation take over again, so this is
+     * used when the shore is reached, when the mob stops being an engineer and when a crossing makes
+     * no progress any more.
+     */
+    public void resetBridge() {
+        this.bridging = false;
+        this.bridgePlaced = false;
+        this.bridgeTimeout = 0L;
+    }
+}
+

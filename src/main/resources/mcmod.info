@@ -1,0 +1,15 @@
+[{
+    "modid": "${modid}",
+    "name": "${modname}",
+    "description": "Turns hostile mobs into a militia that hunts the player: they attack from a distance, dig through walls, bridge gaps, blow up obstacles and go after animals, using the weapons a normal mob never gets its hands on.",
+    "version": "${version}",
+    "mcversion": "${mcversion}",
+    "url": "",
+    "updateUrl": "",
+    "authorList": ["Seferlian"],
+    "credits": "Monster Militia, Forge 1.12.2 edition",
+    "logoFile": "",
+    "screenshots": [],
+    "parent": "",
+    "dependencies": []
+}]
