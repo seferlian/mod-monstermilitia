@@ -23,7 +23,7 @@ The mod targets **Minecraft 1.12.2 / Forge 14.23.5.2847** and builds with
   `actions/setup-java`. The mod is compiled with a **Java 8** toolchain (`java.toolchain` in
   `build.gradle`) that Gradle provisions automatically through the foojay resolver declared in
   `settings.gradle`, so no JDK 8 has to be installed by hand.
-* `gradlew build` produces `build/libs/monstermilitia-1.12.2-1.0.0.jar` — already reobfuscated,
+* `gradlew build` produces `build/libs/monstermilitia-1.12.2-1.1.0.jar` — already reobfuscated,
   ready to be dropped into a `mods/` folder.
 * `gradlew runClient` starts the dev client (config is written to `run/config/monstermilitia.cfg`),
   `gradlew runServer` the dev server.
@@ -39,7 +39,7 @@ from `~/.gradle/jdks`, then 17, then anything) and forwards every argument to Gr
 ```bat
 dev.bat              :: start the dev client (= dev.bat runClient)
 dev.bat runServer    :: start the dev server
-dev.bat build        :: build build/libs/monstermilitia-1.12.2-1.0.0.jar
+dev.bat build        :: build build/libs/monstermilitia-1.12.2-1.1.0.jar
 dev.bat runClient --debug-jvm   :: wait for a debugger on port 5005
 ```
 
@@ -734,22 +734,22 @@ The tick loop is written to scale with the number of *nearby* mobs, not with the
 The build is the same everywhere - no machine-specific paths are committed:
 
 ```bat
-dev.bat build          :: local Windows checkout -> build/libs/monstermilitia-1.12.2-1.0.0.jar
+dev.bat build          :: local Windows checkout -> build/libs/monstermilitia-1.12.2-1.1.0.jar
 ```
 
 ```sh
 ./gradlew build        # local Linux/macOS checkout, or CI
 ```
 
-* `build/libs/monstermilitia-1.12.2-1.0.0.jar` is reobfuscated (`reobfJar` is a finalizer of `jar`)
+* `build/libs/monstermilitia-1.12.2-1.1.0.jar` is reobfuscated (`reobfJar` is a finalizer of `jar`)
   and can be dropped straight into `mods/`; the `...-dev.jar` next to it is the un-reobfuscated
   development jar and is not meant for players.
 * CI: [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on every push to `main`, on
   pull requests and manually (`workflow_dispatch`). It builds on Ubuntu with JDK 21, lets Gradle
   download the Java 8 toolchain, and uploads the reobfuscated jar as the `monstermilitia-jar`
   artifact of the run.
-* Release: push a tag, for example `git tag -a v1.0.0 -m "Monster Militia 1.0.0"` followed by
-  `git push origin v1.0.0`. The same workflow then creates a GitHub Release with generated release
+* Release: push a tag, for example `git tag -a v1.1.0 -m "Monster Militia 1.1.0"` followed by
+  `git push origin v1.1.0`. The same workflow then creates a GitHub Release with generated release
   notes and attaches the jar to it.
 
 ## License
