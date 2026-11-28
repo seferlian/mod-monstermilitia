@@ -101,6 +101,13 @@ public class MilitiaDiggerBase {
     private final BlockDamageMap damaged;
     /** Crack overlays currently shown: packed block position to animation id and visible stage. */
     private final Map<Long, Crack> cracks = new HashMap<>();
+    /**
+     * Stair steps the engineers of this world placed, mapped to the tick they were built. A mob
+     * that is not an engineer looks up its next step here instead of asking the vanilla path
+     * finder, which cuts its search at the first cheap ground route and therefore never finds a
+     * staircase up to a target standing on a platform (see {@code MilitiaDigger#findRouteStep}).
+     */
+    protected final Map<BlockPos, Long> routeSteps = new HashMap<>();
     private int nextCrackId;
     /** Next tick a digging sound may be played by this world ({@code dig_sound}). */
     private long nextDigSound;
@@ -528,5 +535,7 @@ public class MilitiaDiggerBase {
     public void clear() {
         this.clearCracks();
         this.damaged.clear();
+        // The staircase is world state, not config state: it only goes when the world does.
+        this.routeSteps.clear();
     }
 }

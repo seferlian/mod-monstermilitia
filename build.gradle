@@ -7,7 +7,7 @@ plugins {
 }
 
 group = 'com.monstermilitia'
-version = '1.1.0'
+version = '1.2.0'
 
 // Display name of the mod. The id is used for the config files (config/monstermilitia.cfg,
 // config/monstermilitia_equipment.cfg), for the mod list entry and by other mods.

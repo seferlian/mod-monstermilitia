@@ -19,6 +19,7 @@ import net.minecraft.item.ItemShield;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.DamageSource;
 import net.minecraft.util.EnumHand;
+import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
@@ -197,6 +198,10 @@ public final class MilitiaCombatItems {
      * {@code infinite_combat_items} is off - {@code tryPlaceFluid} works on a copy of the stack, so
      * the mob otherwise keeps the full bucket for its next spill.
      *
+     * <p>The spot is remembered as a fluid, not as a block: {@code tryPlaceFluid} places the flowing
+     * form of the fluid at level {@code 0} and the first fluid tick turns that very block into the
+     * static source, so a block comparison would never match again (see {@link MilitiaHazards}).</p>
+     *
      * @return whether the bucket was emptied
      */
     private static boolean spillBucket(EntityLiving mob, EntityLivingBase target,
@@ -230,7 +235,7 @@ public final class MilitiaCombatItems {
             mob.setItemStackToSlot(EntityEquipmentSlot.OFFHAND, placed.getResult());
         }
         mob.swingArm(EnumHand.OFF_HAND);
-        hazards.watch(pos, now + MonsterMilitiaConfig.hazardFluidTicks);
+        hazards.watch(pos, fluid, now + MonsterMilitiaConfig.hazardFluidTicks);
         return true;
     }
 
@@ -276,7 +281,8 @@ public final class MilitiaCombatItems {
     /**
      * @return a position the fluid can be placed at: the feet of the target first (so the fluid
      *         reaches it), then the block in front of the mob when the target stands in a solid
-     *         block, {@code null} when nothing is free
+     *         block, {@code null} when nothing is free or the only free spot is too close to the
+     *         mob itself
      */
     private static BlockPos spillPos(World world, EntityLiving mob, EntityLivingBase target) {
         int x = MathHelper.floor(target.posX);
@@ -284,7 +290,7 @@ public final class MilitiaCombatItems {
         int z = MathHelper.floor(target.posZ);
         for (int dy = 0; dy <= 2; dy++) {
             BlockPos pos = new BlockPos(x, y + dy, z);
-            if (canHoldFluid(world, pos)) {
+            if (canHoldFluid(world, mob, pos)) {
                 return pos;
             }
         }
@@ -295,14 +301,25 @@ public final class MilitiaCombatItems {
         direction = direction.normalize();
         BlockPos pos = new BlockPos(mob.posX + direction.x * 1.5D, MathHelper.floor(mob.posY),
                 mob.posZ + direction.z * 1.5D);
-        return canHoldFluid(world, pos) ? pos : null;
+        return canHoldFluid(world, mob, pos) ? pos : null;
     }
 
-    /** @return whether a fluid could replace the block at that position */
-    private static boolean canHoldFluid(World world, BlockPos pos) {
+    /**
+     * @return whether a fluid could replace the block at that position
+     *
+     * <p>A block that the mob stands in or touches is never used: the bucket would be emptied next
+     * to its own feet, the fluid flows onto the mob and sets it on fire. Positions inside a one
+     * block hull around the mob are therefore skipped - exactly the hull the fluid spreads through
+     * during its first ticks.</p>
+     */
+    private static boolean canHoldFluid(World world, EntityLiving mob, BlockPos pos) {
         IBlockState state = world.getBlockState(pos);
         Material material = state.getMaterial();
-        return !material.isLiquid() && !material.isSolid()
-                && state.getBlock().isReplaceable(world, pos);
+        if (material.isLiquid() || material.isSolid() || !state.getBlock().isReplaceable(world, pos)) {
+            return false;
+        }
+        return !mob.getEntityBoundingBox().grow(1.0D).intersects(new AxisAlignedBB(
+                pos.getX(), pos.getY(), pos.getZ(),
+                pos.getX() + 1.0D, pos.getY() + 1.0D, pos.getZ() + 1.0D));
     }
 }

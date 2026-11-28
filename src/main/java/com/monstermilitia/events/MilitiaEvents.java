@@ -26,6 +26,7 @@ import net.minecraft.entity.passive.EntityAnimal;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraftforge.event.entity.living.LivingAttackEvent;
@@ -58,9 +59,11 @@ public class MilitiaEvents {
      * ({@code enable_xray_for} with {@code xray_attacks} on) get goals that ignore the line of
      * sight check.</p>
      *
-     * <p>The hold goal is synced on every call, so a config reload that drops the mob from
-     * {@code included_builders} removes it again and stops a running bridge crossing or stair
-     * climb.</p>
+     * <p>The hold goal is synced on every call: it is installed for every tracked attacker, because
+     * besides holding an engineer on its bridge block or stair step it also walks the rest of the
+     * militia up the staircase an engineer built. A config reload that drops the mob from
+     * {@code included_builders} therefore stops a running bridge crossing or stair climb, and a
+     * reload that disables the mod removes the goal again.</p>
      */
     public static void addMilitiaGoals(EntityLiving mob) {
         if (!MonsterMilitiaConfig.isModEnabled() || !(mob instanceof EntityCreature)) {
@@ -147,20 +150,27 @@ public class MilitiaEvents {
     }
 
     /**
-     * Installs or removes the hold goal of a mob, depending on its current role. Called on every
-     * goal refresh, so the goal follows {@code included_builders} without a restart.
+     * Installs or removes the hold goal of a mob. Called on every goal refresh, so the goal follows
+     * the role of the mob without a restart.
      *
-     * <p>The same goal holds a mob on its bridge block and on its stair step, so it is installed for
-     * every builder and only moves a mob while {@code state.bridging} or {@code state.climbing} is
-     * set.</p>
+     * <p>The same goal holds an engineer on its bridge block and on its stair step and walks the
+     * rest of the militia up the stairs of an engineer, so it is installed for every tracked
+     * attacker. It only moves a mob while {@code state.bridging}, {@code state.climbing} or
+     * {@code state.following} is set.</p>
      */
     private static void syncHoldGoal(EntityCreature creature) {
         MilitiaAttacker state = getState(creature);
-        if (state != null && state.builder && state.mob == creature) {
+        if (state != null && state.mob == creature) {
             if (!hasHoldGoal(creature)) {
                 // Priority 0 with the movement flag: the goal suspends the melee goal of the mob
-                // while it waits for the next bridge block or stair step.
+                // while it waits for the next bridge block, for its stair step or for its next
+                // step on the stairs of an engineer.
                 creature.tasks.addTask(0, new MilitiaHoldGoal(creature, state));
+            }
+            if (!state.builder) {
+                // Only engineers cross bridges and climb their own staircase.
+                state.resetBridge();
+                state.resetClimb();
             }
             return;
         }
@@ -168,6 +178,7 @@ public class MilitiaEvents {
         if (state != null) {
             state.resetBridge();
             state.resetClimb();
+            state.resetFollow();
         }
     }
 
@@ -217,7 +228,8 @@ public class MilitiaEvents {
     }
 
     /**
-     * Movement goal of a builder that is crossing a bridge or climbing its staircase.
+     * Movement goal that holds a builder on its bridge block or stair step and walks the rest of
+     * the militia up the staircase an engineer built.
      *
      * <p>While the next block is not placed ({@code state.bridgePlaced == false}) the mob is held
      * on the center of the last solid block, so its melee goal cannot walk it off the edge during
@@ -230,6 +242,12 @@ public class MilitiaEvents {
      * placed ({@code state.climbStepReady}) the mob climbs it by itself and the goal only keeps the
      * other movement goals muted until the digger sees the mob on the step. It gives up after
      * {@code GIVE_UP_TICKS} without progress, but keeps the target.</p>
+     *
+     * <p>A mob that is not an engineer has no staircase of its own, so it walks the steps an
+     * engineer placed ({@code state.following}): the goal sends it up one step at a time and hands
+     * the mob back to the navigation once it stands on the step. Without this goal the melee goal of
+     * the mob would re-issue a path to the cell below the target on every setup pass and the mob
+     * would stand there instead of using the stairs.</p>
      *
      * <p>A single {@code clearPath()} in the digger would not be enough: the movement goals are
      * restarted on the setup pass of {@code EntityAITasks}, so the melee goal would re-issue a path
@@ -258,7 +276,7 @@ public class MilitiaEvents {
         @Override
         public boolean shouldExecute() {
             return this.state.mob == this.mob && this.mob.isEntityAlive()
-                    && (this.state.bridging || this.state.climbing);
+                    && (this.state.bridging || this.state.climbing || this.state.following);
         }
 
         @Override
@@ -268,12 +286,31 @@ public class MilitiaEvents {
 
         @Override
         public void startExecuting() {
-            this.holdPosition();
+            // Only a crossing or a climb starts with a hold: a follower walks to its step right
+            // away, and a hold would use the bridge coordinates of a crossing that never started.
+            if (this.state.bridging || this.state.climbing) {
+                this.holdPosition();
+            }
         }
 
         @Override
         public void updateTask() {
             if (this.state.mob != this.mob) {
+                return;
+            }
+            if (this.state.following) {
+                if (this.mob.world.getTotalWorldTime() > this.state.followTimeout) {
+                    this.giveUpFollow();
+                    return;
+                }
+                if (this.isOnFollowStep()) {
+                    // Arrived: the mob is handed back to the navigation, which picks the next step
+                    // of the staircase on its next update.
+                    this.state.resetFollow();
+                    this.state.nextNav = 0L;
+                    return;
+                }
+                this.walkToFollowStep();
                 return;
             }
             if (this.state.climbing) {
@@ -356,6 +393,43 @@ public class MilitiaEvents {
                     && this.mob.getNavigator().noPath()) {
                 this.mob.getNavigator().tryMoveToXYZ(cx, cy, cz, 1.0D);
             }
+        }
+
+        /**
+         * Walks the mob onto the stair step of an engineer it follows. The feet go one block above
+         * the step block, so the vanilla jump of the path node is enough to climb it.
+         */
+        private void walkToFollowStep() {
+            double cx = this.state.followX + 0.5D;
+            double cy = this.state.followY + 1.0D;
+            double cz = this.state.followZ + 0.5D;
+            if (this.mob.getDistanceSq(cx, cy, cz) > STEP_REACH_SQ
+                    && this.mob.getNavigator().noPath()) {
+                this.mob.getNavigator().tryMoveToXYZ(cx, cy, cz, 1.0D);
+            }
+        }
+
+        /** @return whether the mob stands on the stair step it was sent to */
+        private boolean isOnFollowStep() {
+            return MathHelper.floor(this.mob.posX) == this.state.followX
+                    && MathHelper.floor(this.mob.posZ) == this.state.followZ
+                    && Math.abs(this.mob.posY - (this.state.followY + 1)) <= 0.5D;
+        }
+
+        /** Drops the followed step when the mob cannot reach it (removed block, pushed off, ...). */
+        private void giveUpFollow() {
+            long now = this.mob.world.getTotalWorldTime();
+            if (MonsterMilitiaConfig.debug) {
+                MonsterMilitiaMod.LOGGER.debug("{} gave up on the stair step at x={} y={} z={}",
+                        this.mob.getName(), this.state.followX, this.state.followY,
+                        this.state.followZ);
+            }
+            this.state.resetFollow();
+            // Retry at the cold rate: the next navigation update would otherwise pick the same
+            // unreachable step right away.
+            this.state.nextFollow = now + MonsterMilitiaConfig.coldInterval;
+            this.state.nextNav = this.state.nextFollow;
+            this.mob.getNavigator().clearPath();
         }
 
         /** Drops the crossing when it cannot make progress (blocked block, unreachable step). */
@@ -484,9 +558,7 @@ public class MilitiaEvents {
             return;
         }
         // Same test as the vanilla sun burn, so a mob in the shade or under a roof is left alone.
-        if (!world.isDaytime() || entity.getBrightness() <= 0.5F
-                || !world.canSeeSky(new BlockPos(entity.posX,
-                        entity.posY + (double) entity.getEyeHeight(), entity.posZ))) {
+        if (!isInSunlight(entity)) {
             return;
         }
         // A mob standing in lava or in a fire block keeps burning: only the sun burn is removed, so
@@ -495,6 +567,21 @@ public class MilitiaEvents {
             return;
         }
         entity.extinguish();
+    }
+
+    /**
+     * @return whether the entity stands in the sun, using the same test as the vanilla sun burn
+     *         of zombies and skeletons: daytime, a bright enough spot and an open sky above the
+     *         eyes. A mob in the shade or under a roof is not in the sun, even when the sky light
+     *         around it is high.
+     */
+    public static boolean isInSunlight(EntityLivingBase entity) {
+        World world = entity.world;
+        if (world == null || !world.isDaytime() || entity.getBrightness() <= 0.5F) {
+            return false;
+        }
+        return world.canSeeSky(new BlockPos(entity.posX,
+                entity.posY + (double) entity.getEyeHeight(), entity.posZ));
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)

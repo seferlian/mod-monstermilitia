@@ -1,5 +1,6 @@
 package com.monstermilitia.compat.ntm;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
@@ -9,6 +10,7 @@ import java.util.function.BiConsumer;
 import com.hbm.entity.grenade.EntityGrenadeBouncyGeneric;
 import com.hbm.entity.grenade.EntityGrenadeImpactGeneric;
 import com.hbm.entity.grenade.EntityGrenadeUniversal;
+import com.hbm.entity.mob.ai.EntityAIFireGun;
 import com.hbm.items.weapon.ItemGenericGrenade;
 import com.hbm.items.weapon.grenade.ItemGrenadeUniversal;
 import com.hbm.items.weapon.sedna.BulletConfig;
@@ -30,6 +32,8 @@ import com.monstermilitia.world.MilitiaAttacker;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLiving;
 import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.ai.EntityAIBase;
+import net.minecraft.entity.ai.EntityAITasks;
 import net.minecraft.inventory.EntityEquipmentSlot;
 import net.minecraft.inventory.IInventory;
 import net.minecraft.inventory.InventoryBasic;
@@ -54,6 +58,12 @@ import net.minecraft.world.World;
  * mob, its items are never ticked), the magazine is refilled (a mob carries no ammo items; a belt
  * fed gun gets a fresh cartridge, a fluid or energy gun its tank) and the fire sound is played at the
  * mob (the NTM plays it in the click handler of the gun, which a mob never triggers).</p>
+ *
+ * <p>The NTM attaches its own fire goal ({@code EntityAIFireGun}) to every mob that holds one of its
+ * guns. That goal fires the gun a second time, so the mob shoots twice as fast as
+ * {@code ntm_gun_interval} allows, and it crashes on belt fed guns: it hands an empty ammo
+ * inventory to {@code MagazineBelt#useUpAmmo}, which does not tolerate one. The goal is therefore
+ * removed from a militia mob, see {@link #removeNativeFireTask(EntityLiving)}.</p>
  */
 final class NtmCombat {
 
@@ -81,13 +91,21 @@ final class NtmCombat {
 
     /**
      * Runs the NTM attacks of one attacker. Called from the hot update of the world tick next to the
-     * vanilla item attacks, so the mob only pays for the checks while it has a target.
+     * vanilla item attacks, so the attack checks are only paid while the mob has a target.
      *
      * @param now current world tick
      */
     static void update(EntityLiving mob, EntityLivingBase target, MilitiaAttacker state, long now) {
         World world = mob.world;
-        if (world == null || world.isRemote || target == null || !target.isEntityAlive()) {
+        if (world == null || world.isRemote) {
+            return;
+        }
+        // Checked before the target: a mob that was armed after its join event (gear of a sleeping
+        // militia, gear given through the API) still has to lose the fire goal of the NTM.
+        if (!state.ntmFireTaskStripped && removeNativeFireTask(mob)) {
+            state.ntmFireTaskStripped = true;
+        }
+        if (target == null || !target.isEntityAlive()) {
             return;
         }
         double distance = mob.getDistance(target);
@@ -99,6 +117,37 @@ final class NtmCombat {
                 && now >= state.nextNtmGrenade && throwGrenade(mob, target)) {
             state.nextNtmGrenade = now + MonsterMilitiaConfig.ntmGrenadeInterval;
         }
+    }
+
+    /**
+     * Removes the fire goal the NTM adds to every mob that holds one of its Sedna guns
+     * ({@code MobUtil#addFireTask} on {@code EntityJoinWorldEvent}). The goal fires the gun on its
+     * own timer next to {@link #fireGun(EntityLiving, EntityLivingBase, boolean)} and crashes on a
+     * belt fed gun, so a militia mob must not run it.
+     *
+     * @return whether the mob holds an NTM gun and the goal is therefore gone (removed now or never
+     *         added); {@code false} while the main hand has no gun yet, the mob is checked again
+     */
+    static boolean removeNativeFireTask(EntityLiving mob) {
+        if (!(mob.getItemStackFromSlot(EntityEquipmentSlot.MAINHAND).getItem()
+                instanceof ItemGunBaseNT)) {
+            return false;
+        }
+        // Copy first: removeTask() modifies the very set that would be iterated.
+        List<EntityAIBase> stale = new ArrayList<>(2);
+        for (EntityAITasks.EntityAITaskEntry entry : mob.tasks.taskEntries) {
+            if (entry.action instanceof EntityAIFireGun) {
+                stale.add(entry.action);
+            }
+        }
+        for (int i = 0, size = stale.size(); i < size; i++) {
+            mob.tasks.removeTask(stale.get(i));
+        }
+        if (!stale.isEmpty() && MonsterMilitiaConfig.debug) {
+            MonsterMilitiaMod.LOGGER.debug("Monster Militia: removed {} fire goal(s) of the NTM "
+                    + "from {}", stale.size(), mob.getName());
+        }
+        return true;
     }
 
     /** @return whether the next shot is rolled as a miss ({@code ntm_gun_miss_chance}) */
@@ -173,6 +222,13 @@ final class NtmCombat {
         ItemStack offhand = mob.getItemStackFromSlot(EntityEquipmentSlot.OFFHAND);
         if (!NtmEquipment.isConfiguredGrenade(offhand)) {
             return false;
+        }
+        if (offhand.getItem() instanceof ItemGrenadeUniversal) {
+            // A universal grenade without parts (a stack an older build handed out, one a player
+            // dropped, ...) always goes off as the same grenade: the NTM falls back to the first
+            // enum constant of every part that is missing from its NBT, so it is given the contents
+            // of ntm_grenade_contents before it is thrown.
+            NtmEquipment.fillContents(offhand, mob.getRNG());
         }
         World world = mob.world;
         // The thrower constructors of the NTM place the grenade relative to the look direction of the

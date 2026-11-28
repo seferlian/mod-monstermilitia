@@ -1,5 +1,8 @@
 package com.monstermilitia.world;
 
+import java.util.Iterator;
+import java.util.Map;
+
 import com.monstermilitia.MonsterMilitiaConfig;
 import com.monstermilitia.MonsterMilitiaMod;
 
@@ -30,8 +33,12 @@ import net.minecraft.world.World;
  * around that column once it is inside. Every step is a normal one block jump with a cleared head
  * room, placed only on one of the four orthogonal neighbours of the block the mob stands on, so the
  * rest of the militia can follow the engineer up: no diagonal steps, no cube corners and no one wide
- * pillar straight above the mob itself. Blocks in the way are dug through like on any other path,
- * protected blocks are left alone.</p>
+ * pillar straight above the mob itself. The steps are remembered for the whole world
+ * ({@link MilitiaDiggerBase#routeSteps}), because the mobs that are not engineers build nothing and
+ * the vanilla path finder never reports a staircase to a platform as a route: they walk the memory,
+ * one step at a time ({@link #findRouteStep(EntityLiving)}), instead of standing in the cell below
+ * the target. Blocks in the way are dug through like on any other path, protected blocks are left
+ * alone.</p>
  *
  * <p>Digging and bridging only start when the world's reachability probe found no walkable path
  * ({@code MilitiaWorld#needsToDig}), so a mob with a free route leaves the terrain alone.
@@ -59,6 +66,15 @@ public class MilitiaDigger extends MilitiaDiggerBase {
 
     /** Ticks the mob may spend walking onto a prepared stair step before it is put onto it. */
     private static final long CLIMB_WALK_TIMEOUT = 60L;
+
+    /** Ticks a stair step stays in the route memory of the world, counted from its placement. */
+    private static final long ROUTE_MEMORY_TICKS = 2400L;
+
+    /** Maximum number of stair steps remembered per world, the oldest entry is dropped first. */
+    private static final int MAX_ROUTE_STEPS = 512;
+
+    /** Distance (in blocks) a follower searches for the next stair step of an engineer. */
+    private static final double ROUTE_SEARCH_DISTANCE = 12.0D;
 
     /**
      * The four horizontal neighbours a stair step may use, in clockwise order. Diagonal steps and
@@ -225,6 +241,10 @@ public class MilitiaDigger extends MilitiaDiggerBase {
      * <p>The mob walks onto each step by itself (a normal one block jump). Only when it does not make
      * it up within {@link #CLIMB_WALK_TIMEOUT} it is put onto the block it just placed, which is a
      * neighbouring column of the block it stands on.</p>
+     *
+     * <p>Every finished step is remembered in {@link MilitiaDiggerBase#routeSteps}, so the mobs of
+     * the same world that are not engineers can walk the same staircase
+     * ({@link #findRouteStep(EntityLiving)}).</p>
      */
     private void climbStep(EntityLiving mob, MilitiaAttacker state, int sx, int sy, int sz,
             int tx, int tz) {
@@ -331,8 +351,93 @@ public class MilitiaDigger extends MilitiaDiggerBase {
         state.climbStepReady = true;
         state.climbWalkTimeout = now + CLIMB_WALK_TIMEOUT;
         state.climbTimeout = now + CLIMB_HOLD_TIMEOUT;
+        // The rest of the militia can only use the staircase if it knows about it, see
+        // findRouteStep(EntityLiving).
+        this.rememberRouteStep(nx, by, nz, now);
         mob.getNavigator().clearPath();
         mob.getNavigator().tryMoveToXYZ(nx + 0.5D, by + 1, nz + 0.5D, 1.0D);
+    }
+
+    /**
+     * Remembers a finished stair step for the rest of the militia.
+     *
+     * <p>The oldest entry is dropped when the memory is full, so a long fight cannot grow it
+     * without bound.</p>
+     */
+    private void rememberRouteStep(int x, int y, int z, long now) {
+        if (this.routeSteps.size() >= MAX_ROUTE_STEPS) {
+            BlockPos oldest = null;
+            long oldestTick = Long.MAX_VALUE;
+            for (Map.Entry<BlockPos, Long> entry : this.routeSteps.entrySet()) {
+                if (entry.getValue() < oldestTick) {
+                    oldestTick = entry.getValue();
+                    oldest = entry.getKey();
+                }
+            }
+            if (oldest != null) {
+                this.routeSteps.remove(oldest);
+            }
+        }
+        this.routeSteps.put(new BlockPos(x, y, z), now);
+    }
+
+    /**
+     * @return the block of the next stair step a mob standing where it is may climb, or
+     *         {@code null} when no engineer built one nearby
+     *
+     * <p>Mobs that are not engineers build nothing, and the vanilla path finder never reports a
+     * staircase up to a platform as a route: it stops at the first cheap ground path, which is the
+     * cell directly below the target. Such a mob therefore walks the steps an engineer placed, one
+     * step at a time. A step is a full block whose top surface is at most two blocks below the feet
+     * of the mob (then it is walked onto or dropped onto) and whose head room is free; steps of the
+     * own column are skipped, because the mob is already standing on them.</p>
+     *
+     * <p>The closest step at the feet level wins, i.e. the mob joins the staircase where it stands
+     * instead of running to its top. A "closer to the target" filter is deliberately missing: a mob
+     * standing directly below a player on a platform has to be allowed to walk sideways to the foot
+     * of the staircase first.</p>
+     *
+     * <p>Removed and damaged steps are dropped from the memory while it is scanned, as are entries
+     * older than {@link #ROUTE_MEMORY_TICKS}.</p>
+     */
+    public BlockPos findRouteStep(EntityLiving mob) {
+        if (this.routeSteps.isEmpty()) {
+            return null;
+        }
+        long now = this.sw.getWorld().getTotalWorldTime();
+        int feetY = MathHelper.floor(mob.posY);
+        double rangeSq = ROUTE_SEARCH_DISTANCE * ROUTE_SEARCH_DISTANCE;
+        BlockPos best = null;
+        int bestLevel = Integer.MAX_VALUE;
+        double bestDistance = Double.MAX_VALUE;
+        Iterator<Map.Entry<BlockPos, Long>> it = this.routeSteps.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<BlockPos, Long> entry = it.next();
+            BlockPos pos = entry.getKey();
+            if (now - entry.getValue() > ROUTE_MEMORY_TICKS
+                    || !isFullCube(pos.getX(), pos.getY(), pos.getZ())) {
+                // Dug away, replaced by a player or too old: not part of a staircase any more.
+                it.remove();
+                continue;
+            }
+            int level = feetY - pos.getY();
+            if (level < 0 || level > 2 || !canStand(mob, pos.getX(), pos.getY() + 1, pos.getZ())) {
+                continue;
+            }
+            double dx = mob.posX - (pos.getX() + 0.5D);
+            double dz = mob.posZ - (pos.getZ() + 0.5D);
+            double distance = dx * dx + dz * dz;
+            if (distance > rangeSq || distance < 0.01D) {
+                // Out of reach, or the step the mob already stands on.
+                continue;
+            }
+            if (level < bestLevel || (level == bestLevel && distance < bestDistance)) {
+                bestLevel = level;
+                bestDistance = distance;
+                best = pos;
+            }
+        }
+        return best;
     }
 
     /**

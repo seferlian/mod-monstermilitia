@@ -107,7 +107,7 @@ Changing the file while the game runs is applied on the next config (re)load.
 | `militia_underground` | `ALWAYS` | Underground militia: `ALWAYS`, `NEVER` (moon phases: `active_days`) |
 | `militia_nether` | `true` | Allow militia in the Nether |
 | `militia_dimensions` | `true` | Allow militia in modded dimensions |
-| `kill_mobs_daytime` | `true` | Militia mobs burn in daylight, unless they wear a helmet (`false` also stops the vanilla sun burn of zombies and skeletons) |
+| `kill_mobs_daytime` | `true` | Militia mobs burn in daylight under the open sky, unless they wear a helmet; shade and roofs protect them, like the vanilla sun burn (`false` also stops the vanilla sun burn of zombies and skeletons) |
 | `attack_animals` | `true` | Mobs also target animals |
 | `attack_other_mobs` | `false` | Mobs may attack other monsters (friendly fire) |
 | `inject_vanilla_goals` | `true` | Add animal/golem/snowman target goals to attackers |
@@ -138,7 +138,7 @@ Changing the file while the game runs is applied on the next config (re)load.
 | `dig_unbreakable` | `false` | Allow digging blocks with negative hardness |
 | `show_break_progress` | `true` | Show the vanilla crack overlay on blocks the militia is digging |
 | `dig_sound` | `true` | Play the vanilla block hit sound while the militia damages a block |
-| `creepers_explode_walls` | `true` | Creepers of the militia ignite and blow up walls that block the way (they never dig or build) |
+| `creepers_explode_walls` | `true` | Creepers of the militia ignite and blow up walls that block the way, but only while the target is within 6 blocks (they never dig or build) |
 | `shield_block` | `true` | Attackers with a shield raise it in combat and block hits from the front (see [Combat items](#combat-items)) |
 | `shield_durability` | `336` | Wear a militia shield takes before it breaks (`0` = it never breaks) |
 | `ender_pearl_attack` | `true` | Attackers with an ender pearl teleport next to their target |
@@ -423,7 +423,10 @@ The roll happens once per shot, the aim of that one shot decides it, and grenade
   mob receives the gun (never water, air or a placeholder fluid), and that fluid is kept between
   shots. Energy guns have their internal energy magazine refilled per shot. The mining drill is not
   treated as a gun. `ntm_gun_interval` alone paces the shots, because the gun timer of the NTM only
-  runs in the inventory of a player.
+  runs in the inventory of a player. The fire goal the NTM attaches to any mob that holds one of its
+  guns (`MobUtil#addFireTask`, `EntityAIFireGun`) is removed again from a militia mob right after its
+  join event: that goal fires the gun a second time on its own timer (which doubles the real rate of
+  fire) and a belt-fed gun crashes on the empty ammo inventory it hands to the magazine.
 * **Grenades** (`ntm_grenade_interval`, `ntm_grenade_range`): a grenade is carried in the off hand
   and thrown at a target from more than 4 and up to `ntm_grenade_range` blocks away. The flight is
   aimed ballistically like the vanilla charge, and both kinds of the NTM are supported: the universal
@@ -465,11 +468,21 @@ back to the classic `FRAG` shell, `HE` filling and `S3` fuze. Incompatible pairs
 | `TECH` | `EMP`, `PLASMA`, `LASER` |
 | `NUKE` | `CLUSTER_HEAVY`, `NUCLEAR`, `NUCLEAR_DEMO`, `SCHRAB` |
 
-All five fuzes (`S3`, `S7`, `S15`, `IMPACT`, `AIRBURST`) may be combined with any shell.
+All five fuzes (`S3`, `S7`, `S15`, `IMPACT`, `AIRBURST`) may be combined with any shell. Every part
+is picked with the same chance, so with the default list one out of four universal grenades has a
+`NUKE` shell and one out of sixteen carries the `NUCLEAR` filling itself.
 
 > [!WARNING]
 > The default list includes nuclear and other high-yield fillings. A mob with a `NUKE` shell can
 > level a base; delete those `filling:` / `shell:` lines in a survival pack if that is not wanted.
+
+A universal grenade that carries no parts at all - a stack handed out by a build without this
+section, one a player dropped or one taken from a creative tab - has no `shell`/`filling`/`fuze`
+NBT, and the NTM falls back to the first constant of every kind for it (`FRAG`, `POWDER`, `S3`), so
+every such grenade explodes the same way. A militia mob therefore gives such a stack a random
+combination of this section before it throws it, which also fixes the mobs of an older save. The log
+reports the resolved part counts (`Monster Militia NTM grenade contents: 13 fillings, 4 shells, 5
+fuzes ...`); a warning there means the section is empty and the randomization is off.
 
 Unlike the item pools, `ntm_grenade_contents` belongs to the server owner: `equipment_rescan` never
 rebuilds it, so a deleted entry stays forbidden. The section exists only for the Community Edition
@@ -600,8 +613,10 @@ changes at the turn of the day, so `active_days = 0` makes the militia active fo
 the full moon, daylight included. The only key that narrows the militia to a part of the day is
 `active_time` (empty = the whole day, `13000-23000` or `19:00-05:00` = night only). An active day
 therefore still burns the attackers in the sun while `kill_mobs_daytime = true`, unless they wear a
-helmet (issued armor protects its wearer); set it to `false` (and leave `active_time` empty) for a
-militia that hunts around the clock.
+helmet (issued armor protects its wearer). Shade and roofs protect the mobs as well: the burn uses
+the same test as the vanilla sun burn (daytime, a bright enough spot and an open sky above the
+eyes). Set the key to `false` (and leave `active_time` empty) for a militia that hunts around the
+clock.
 
 Notes:
 
@@ -691,7 +706,9 @@ Notes:
   its target and tries again.
 * Creepers are never engineers, even when they are added to `included_builders`: a creeper
   that cannot reach its target walks up to the obstacle and ignites while `creepers_explode_walls`
-  is enabled. The explosion is the vanilla one (30 tick fuse, swelling animation, primed sound,
+  is enabled **and the target is no farther than 6 blocks**; a creeper whose target is still far
+  away keeps walking instead of wasting itself on an obstacle that does not lead to the target.
+  The explosion is the vanilla one (30 tick fuse, swelling animation, primed sound,
   `mobGriefing` is respected) and the creeper dies, so the militia trades one creeper for a hole in
   the wall. The vanilla swell goal alone cannot do that: it requires a line of sight to the target,
   which a wall in front of the player prevents.

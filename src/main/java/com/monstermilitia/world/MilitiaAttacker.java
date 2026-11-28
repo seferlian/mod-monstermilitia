@@ -117,6 +117,21 @@ public final class MilitiaAttacker {
      */
     public int climbDirection = 1;
 
+    /**
+     * Follower mode: the mob is not an engineer, its target stands above it and no walkable route
+     * exists, so it walks up the staircase an engineer of the same world built. The step it is
+     * walking to is {@code followX/Y/Z} ({@code followY} is the step block, the feet are one block
+     * above it), {@code followTimeout} is the tick the step is given up at.
+     */
+    public boolean following;
+    public int followX;
+    public int followY;
+    public int followZ;
+    /** Tick the followed step is given up (removed block, pushed off, no path). */
+    public long followTimeout;
+    /** Next tick the mob looks for a stair step of an engineer to follow. */
+    public long nextFollow;
+
     /** Next tick the mob may throw an ender pearl ({@code ender_pearl_interval}). */
     public long nextPearl;
     /** Next tick the mob may spill a hazardous fluid bucket ({@code hazard_bucket_interval}). */
@@ -127,6 +142,12 @@ public final class MilitiaAttacker {
     public long nextNtmGun;
     /** Next tick the mob may throw the NTM grenade in its off hand ({@code ntm_grenade_interval}). */
     public long nextNtmGrenade;
+    /**
+     * Whether the fire goal the NTM Community Edition adds to every mob holding one of its guns was
+     * removed from this mob already. The goal fires a second time next to the compat and crashes on
+     * belt fed guns, see {@code NtmCompat#suppressNativeFireTask}.
+     */
+    public boolean ntmFireTaskStripped;
 
     /**
      * Engineer: {@code included_builders} match that also won its {@code engineer_chance} roll,
@@ -178,6 +199,15 @@ public final class MilitiaAttacker {
         this.climbStepReady = false;
         this.climbTimeout = 0L;
         this.climbWalkTimeout = 0L;
+    }
+
+    /**
+     * Leaves the follower mode and hands the mob back to the normal navigation. Used when the
+     * followed step is reached or given up, and when the target is not above the mob any more.
+     */
+    public void resetFollow() {
+        this.following = false;
+        this.followTimeout = 0L;
     }
 }
 

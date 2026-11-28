@@ -200,6 +200,34 @@ public final class NtmCompat {
         }
     }
 
+    /**
+     * Removes the fire goal the Community Edition attaches to every mob that holds one of its guns,
+     * see {@link NtmCombat#removeNativeFireTask(EntityLiving)}. Called for a tracked attacker once
+     * the join event of the mob has been handled by every mod, because the goal is added by the NTM
+     * while the mob joins the world - a militia mob is already armed at that point.
+     *
+     * <p>Without it the mob fires its gun a second time next to {@link #update(EntityLiving,
+     * EntityLivingBase, MilitiaAttacker, long)} (so the real rate of fire is twice
+     * {@code ntm_gun_interval}), and a belt fed gun crashes the server: the goal drives the gun with
+     * an empty ammo inventory and {@code MagazineBelt#useUpAmmo} does not tolerate one.</p>
+     *
+     * <p>Runs while {@code ntm_compat} is off as well: a mob that was armed before the config was
+     * switched keeps the goal otherwise. The Extended Edition has no such goal.</p>
+     */
+    public static void suppressNativeFireTask(EntityLiving mob, MilitiaAttacker state) {
+        if (mob == null || state == null || state.ntmFireTaskStripped || !isAvailable() || broken
+                || edition() != Edition.CE) {
+            return;
+        }
+        try {
+            if (NtmCombat.removeNativeFireTask(mob)) {
+                state.ntmFireTaskStripped = true;
+            }
+        } catch (RuntimeException | LinkageError e) {
+            disable("remove the fire goal", e);
+        }
+    }
+
     /** @return the edition of the installed NTM, {@link Edition#NONE} while it is missing */
     public static Edition edition() {
         if (edition == null) {

@@ -35,7 +35,6 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.ChunkCache;
 import net.minecraft.world.DimensionType;
-import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraftforge.event.entity.EntityJoinWorldEvent;
@@ -72,8 +71,16 @@ public class MilitiaWorld {
     private static final int SIGHT_CHECKS = 3;
     /** Ticks between two reachability probes of the same mob (a probe runs the vanilla path finder). */
     private static final int PATH_CHECK_INTERVAL = 20;
+    /** Ticks a follower may spend walking onto one stair step of an engineer before giving it up. */
+    private static final long FOLLOW_TIMEOUT = 60L;
     /** Distance (in blocks) within which a truncated path probe proves that the mob is blocked. */
     private static final double BLOCKED_PROBE_DISTANCE = 3.0D;
+    /**
+     * Distance (in blocks) within which a creeper may trade itself for a hole in a wall. An
+     * explosion farther away from the target opens nothing useful, so such a creeper keeps walking
+     * instead of blowing itself up in front of an unrelated obstacle.
+     */
+    private static final double CREEPER_IGNITE_DISTANCE = 6.0D;
     /** Distance (in blocks) at which a ranged attacker counts as shooting from its current stand. */
     private static final double RANGED_STANDOFF = 15.0D;
     /**
@@ -284,6 +291,9 @@ public class MilitiaWorld {
                 state.seenTarget = null;
                 state.resetBridge();
                 state.resetClimb();
+                // A follower must not keep a stair step over the dormancy: the hold goal is removed
+                // below, so nothing would walk it any more.
+                state.resetFollow();
             }
             MilitiaEvents.removeMilitiaGoals(mob);
             mob.setAttackTarget(null);
@@ -404,8 +414,9 @@ public class MilitiaWorld {
         if (this.isDay && MonsterMilitiaConfig.killMobsDaytime && !mob.isNoDespawnRequired()
                 && !MilitiaEquipment.hasHelmet(mob) && now >= state.nextBurn) {
             state.nextBurn = now + MonsterMilitiaConfig.burnInterval;
-            int light = this.world.getLightFor(EnumSkyBlock.SKY, mob.getPosition());
-            if (light > 11) {
+            // Vanilla conditions: only a mob in the sun burns, the shade of a tree or the space
+            // under a roof protects it even when the sky light around the mob is high.
+            if (MilitiaEvents.isInSunlight(mob)) {
                 mob.setFire(8);
                 mob.attackEntityFrom(DamageSource.ON_FIRE, 2.0F);
             }
@@ -441,6 +452,9 @@ public class MilitiaWorld {
             mob.setAttackTarget(target);
             // The reachability cache belongs to the old target: probe the new one on the next dig.
             state.nextPathCheck = 0L;
+            // A step of the old target's staircase is not needed any more either.
+            state.resetFollow();
+            state.nextFollow = 0L;
             if (MonsterMilitiaConfig.debug) {
                 MonsterMilitiaMod.LOGGER.debug("Militia target of {} is now {} (xray={})",
                         mob.getName(), target.getName(), state.xray);
@@ -461,10 +475,14 @@ public class MilitiaWorld {
             if (canDig(state) && needsToDig(state, target, now)) {
                 if (state.builder) {
                     this.digger.process(mob, target, state);
-                } else {
+                } else if (mob.getDistanceSq(target)
+                        <= CREEPER_IGNITE_DISTANCE * CREEPER_IGNITE_DISTANCE) {
                     // A creeper never digs or builds: it ignites and lets its own vanilla fuse blow
                     // the obstacle up (see creepers_explode_walls). The explosion respects
                     // mobGriefing and kills the creeper, so the militia trades one mob for a hole.
+                    // Only a target within CREEPER_IGNITE_DISTANCE makes that trade worthwhile: a
+                    // creeper that is still far away keeps walking instead of wasting itself on a
+                    // wall that does not lead to the target.
                     this.digger.igniteCreeper((EntityCreeper) mob);
                 }
             } else if (state.climbing) {
@@ -475,7 +493,15 @@ public class MilitiaWorld {
             }
         }
 
-        if (!state.bridging && !state.climbing && now >= state.nextNav) {
+        // The step of the old target's staircase is not needed as soon as the target is not above
+        // the mob any more (or the mob became an engineer itself).
+        if (state.following && (state.builder || target.posY - mob.posY < 1.0D)) {
+            state.resetFollow();
+            state.nextNav = 0L;
+            state.nextFollow = 0L;
+        }
+
+        if (!state.bridging && !state.climbing && !state.following && now >= state.nextNav) {
             state.nextNav = now + (hot ? MonsterMilitiaConfig.navInterval : coldDelay);
             double dx = target.posX - mob.posX;
             double dz = target.posZ - mob.posZ;
@@ -484,10 +510,37 @@ public class MilitiaWorld {
             // reached, so the mob waits at the wall forever. A stalled mob gets its path (and the
             // cached line of sight that was taken through the wall) dropped and repaths.
             boolean stalled = isStalled(state, mob, now);
+            // A mob that is not an engineer builds nothing, and the path finder never reports the
+            // staircase of an engineer as a route: it ends in the cell below the target, so such a
+            // mob just stands under a player on a platform. It walks the steps the engineer placed
+            // instead, one step per navigation update. This has to run before the distance guard
+            // below: the cell below a target is closer than three blocks, so a mob standing there
+            // would never be given a step.
+            boolean following = false;
+            if (!state.builder && target.posY - mob.posY >= 1.0D && now >= state.nextFollow
+                    && !hasWalkPath(state, target, now)) {
+                BlockPos step = this.digger.findRouteStep(mob);
+                if (step == null) {
+                    // No engineer built a staircase nearby: retry at the cold rate instead of
+                    // scanning the route memory on every navigation update.
+                    state.nextFollow = now + coldDelay;
+                } else {
+                    state.following = true;
+                    state.followX = step.getX();
+                    state.followY = step.getY();
+                    state.followZ = step.getZ();
+                    state.followTimeout = now + FOLLOW_TIMEOUT;
+                    following = true;
+                    if (MonsterMilitiaConfig.debug) {
+                        MonsterMilitiaMod.LOGGER.debug("{} follows a stair step at x={} y={} z={}",
+                                mob.getName(), step.getX(), step.getY(), step.getZ());
+                    }
+                }
+            }
             // Only (re)path when the navigator is idle: replacing a running path every few ticks
             // made mobs stutter or stop. The vertical part belongs to the digger, a navigation
             // point above/below the mob would put the path search into solid rock.
-            if (dx * dx + dz * dz > 9.0D && (mob.getNavigator().noPath() || stalled)) {
+            if (!following && dx * dx + dz * dz > 9.0D && (mob.getNavigator().noPath() || stalled)) {
                 if (stalled) {
                     mob.getNavigator().clearPath();
                     mob.getEntitySenses().clearSensingCache();
@@ -511,8 +564,9 @@ public class MilitiaWorld {
      * is in the way.
      *
      * <p>The navigation point keeps the Y level of the mob on purpose: the vertical part belongs to
-     * the digger, and a point above or below the mob would make the vanilla path finder search
-     * through solid rock.</p>
+     * the digger for an engineer, to the stair steps an engineer built for the rest of the militia
+     * ({@link MilitiaDigger#findRouteStep}), and a point above or below the mob would make the
+     * vanilla path finder search through solid rock.</p>
      *
      * @return whether the navigator accepted the path
      */
@@ -1155,6 +1209,22 @@ public class MilitiaWorld {
         }
     }
 
+    /**
+     * Second join handler, run after every other mod handled the event: the NTM adds its own fire
+     * goal to a mob that holds one of its guns, and this handler takes that goal off a militia mob
+     * again (see {@link NtmCompat#suppressNativeFireTask}). The equipment roll happens on the same
+     * event at {@link EventPriority#HIGHEST}, so the gun is already in the main hand when the NTM
+     * checks for it.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onEntityJoinLate(EntityJoinWorldEvent event) {
+        if (event.getWorld() != this.world || !(event.getEntity() instanceof EntityLiving)) {
+            return;
+        }
+        EntityLiving mob = (EntityLiving) event.getEntity();
+        NtmCompat.suppressNativeFireTask(mob, getAttackerState(mob));
+    }
+
     @SubscribeEvent
     public void onLivingDeath(LivingDeathEvent event) {
         if (event.getEntity() != null && event.getEntity().world == this.world) {
@@ -1228,6 +1298,7 @@ public class MilitiaWorld {
             MilitiaAttacker state = this.attackerStates.get(mob);
             if (state != null) {
                 state.seenTarget = null;
+                state.resetFollow();
             }
             MilitiaEvents.removeMilitiaGoals(mob);
             mob.setAttackTarget(null);

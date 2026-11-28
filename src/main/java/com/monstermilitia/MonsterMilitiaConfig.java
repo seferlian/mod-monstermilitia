@@ -221,7 +221,11 @@ public final class MonsterMilitiaConfig {
     public static double hazardBucketRange = 6.0D;
     /** Fluids a bucket may contain to be used as a weapon (see {@code DEFAULT_HAZARDOUS_FLUIDS}). */
     public static String[] hazardFluids = DEFAULT_HAZARDOUS_FLUIDS.clone();
-    /** Ticks a spilled fluid stays in the world before the mod removes it again. */
+    /**
+     * Ticks a spilled fluid stays in the world before the mod removes it again. The spill is
+     * remembered by its fluid, so both the flowing and the static form of the same fluid is removed
+     * while a block a player placed there in the meantime is kept.
+     */
     public static int hazardFluidTicks = 100;
 
     /** Attackers with TNT throw a lit charge at their target. */
@@ -319,7 +323,7 @@ public final class MonsterMilitiaConfig {
      * Chance that a newly registered attacker rolls armor in its empty armor slots. Rolled on its
      * own: the weapon and the off hand item have their own chances and never take this roll.
      */
-    public static float equipmentChance = 0.6F;
+    public static float equipmentChance = 1.0F;
     /**
      * Chance for a weapon in the main hand, rolled for every registered attacker on its own. The off
      * hand item never competes with it, {@code 1.0} arms the whole militia.
@@ -329,11 +333,11 @@ public final class MonsterMilitiaConfig {
      * Chance that a non-engineer rolls its off hand at all, rolled on its own and before the item
      * chances of that hand. An engineer keeps the hand for its bridge block.
      */
-    public static float equipmentOffhandChance = 0.35F;
-    public static float equipmentHelmetChance = 0.15F;
-    public static float equipmentChestplateChance = 0.10F;
-    public static float equipmentLeggingsChance = 0.10F;
-    public static float equipmentBootsChance = 0.10F;
+    public static float equipmentOffhandChance = 0.55F;
+    public static float equipmentHelmetChance = 0.55F;
+    public static float equipmentChestplateChance = 0.50F;
+    public static float equipmentLeggingsChance = 0.50F;
+    public static float equipmentBootsChance = 0.50F;
     /** Chance for a shield in the off hand of a non-engineer, rolled last (see {@code shield_block}). */
     public static float equipmentShieldChance = 0.25F;
     /** Chance for an ender pearl in the off hand, rolled after the bucket. */
@@ -436,7 +440,8 @@ public final class MonsterMilitiaConfig {
         militiaDimensions = configuration.getBoolean("militia_dimensions", CATEGORY, militiaDimensions,
                 "Allow monster militia in other modded dimensions");
         killMobsDaytime = configuration.getBoolean("kill_mobs_daytime", CATEGORY, killMobsDaytime,
-                "All mobs burn in daylight if true; false also stops the vanilla sun burn "
+                "All mobs burn in daylight under the open sky if true (shade and roofs protect, "
+                        + "like the vanilla sun burn); false also stops the vanilla sun burn "
                         + "of the militia mobs (see MilitiaEvents#onLivingUpdate)");
         attackAnimals = configuration.getBoolean("attack_animals", CATEGORY, attackAnimals,
                 "Mobs will target animals if true");

@@ -35,6 +35,7 @@ import com.monstermilitia.equipment.EquipmentLibrary.EquipmentType;
 import net.minecraft.init.Items;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.fml.common.registry.ForgeRegistries;
 
@@ -85,6 +86,7 @@ final class NtmEquipment {
         collect(EquipmentLibrary.getPool(EquipmentType.NTM_GRENADES), "ntm_grenades", "grenade",
                 NtmEquipment::isGrenade, GRENADES, GRENADE_IDS);
         readGrenadeContents();
+        reportGrenadeContents();
     }
 
     /** Reads the {@code ntm_grenade_contents} list and resolves each entry to an enum constant. */
@@ -119,6 +121,25 @@ final class NtmEquipment {
                         + ", the NTM CE has no such part", entry);
             }
         }
+    }
+
+    /**
+     * Logs what the {@code ntm_grenade_contents} list resolved to. The number of parts is the only
+     * trace of the randomization in a log, so a section that did not parse (or that the owner
+     * trimmed) is visible instead of silently falling back to the classic combination.
+     */
+    private static void reportGrenadeContents() {
+        if (GRENADE_FILLINGS.isEmpty() || GRENADE_SHELLS.isEmpty() || GRENADE_FUZES.isEmpty()) {
+            MonsterMilitiaMod.LOGGER.warn("Monster Militia NTM grenade contents: {} filling(s), "
+                            + "{} shell(s), {} fuze(s), the universal grenade falls back to "
+                            + "FRAG/HE/S3 - list at least one filling, shell and fuze under "
+                            + "'ntm_grenade_contents' to randomize it",
+                    GRENADE_FILLINGS.size(), GRENADE_SHELLS.size(), GRENADE_FUZES.size());
+            return;
+        }
+        MonsterMilitiaMod.LOGGER.info("Monster Militia NTM grenade contents: {} fillings, "
+                        + "{} shells, {} fuzes, a universal grenade gets a random combination of them",
+                GRENADE_FILLINGS.size(), GRENADE_SHELLS.size(), GRENADE_FUZES.size());
     }
 
     /**
@@ -217,6 +238,35 @@ final class NtmEquipment {
         EnumGrenadeFilling filling = pickOne(fillings, rand);
         EnumGrenadeFuze fuze = pickOne(new ArrayList<>(GRENADE_FUZES), rand);
         return ItemGrenadeUniversal.make(shell, filling, fuze);
+    }
+
+    /**
+     * @return whether the stack carries the parts a universal grenade is built from. A plain
+     *         {@code hbm:grenade_universal} has neither: a build without this section, a drop of a
+     *         player or a stack out of a creative tab carries no {@code shell}/{@code filling}/
+     *         {@code fuze} NBT, and the NTM uses the first enum constant of every missing part -
+     *         every such grenade goes off as the same FRAG/POWDER/S3 one.
+     */
+    static boolean hasContents(ItemStack stack) {
+        NBTTagCompound tag = stack.getTagCompound();
+        return tag != null && tag.hasKey(ItemGrenadeUniversal.KEY_SHELL, 3);
+    }
+
+    /**
+     * Gives a universal grenade the contents of {@code ntm_grenade_contents} unless it already has
+     * them, see {@link #hasContents(ItemStack)}. Called with the stack in the off hand of a mob
+     * before it is thrown, so a grenade of an older build or one a player dropped is not stuck with
+     * its default contents forever.
+     */
+    static void fillContents(ItemStack stack, Random rand) {
+        if (hasContents(stack)) {
+            return;
+        }
+        ItemStack built = randomUniversal(rand);
+        NBTTagCompound tag = built.getTagCompound();
+        if (tag != null) {
+            stack.setTagCompound(tag);
+        }
     }
 
     /** @return the configured fillings that the NTM allows in the given shell */
