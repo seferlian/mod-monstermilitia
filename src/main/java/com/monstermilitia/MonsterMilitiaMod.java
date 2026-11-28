@@ -42,12 +42,12 @@ import net.minecraftforge.fml.common.event.FMLServerStoppingEvent;
  * Main entry point of Monster Militia.
  */
 @Mod(modid = MonsterMilitiaMod.MODID, name = MonsterMilitiaMod.NAME, version = MonsterMilitiaMod.VERSION,
-        acceptableRemoteVersions = "*", acceptedMinecraftVersions = "[1.12)")
+        acceptableRemoteVersions = "*", acceptedMinecraftVersions = "[1.12,1.12.2]")
 public class MonsterMilitiaMod {
 
     public static final String MODID = "monstermilitia";
     public static final String NAME = "Monster Militia";
-    public static final String VERSION = "1.2.2";
+    public static final String VERSION = "1.2.3";
 
     public static final Logger LOGGER = LogManager.getLogger(MODID);
 
