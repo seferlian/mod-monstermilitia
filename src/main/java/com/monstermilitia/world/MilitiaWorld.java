@@ -156,7 +156,7 @@ public class MilitiaWorld {
         return this.retaliation;
     }
 
-    /** @return whether the militia schedule currently allows activity in this world */
+    /** @return whether the schedule and the {@code militia_*} dimension flags allow activity */
     public boolean isActive() {
         return this.active;
     }
@@ -203,9 +203,12 @@ public class MilitiaWorld {
         this.pickup.tick(this.active);
         if (!this.active) {
             if (wasActive) {
-                // The active time is over: the mobs go back to their vanilla AI.
+                // The active time is over: drop the militia targets and goals first. The vanilla AI
+                // takes over again; pickup and already-held NTM weapons are the documented
+                // exceptions, so the dormant NTM pass below runs after the cleanup.
                 goDormant();
             }
+            updateDormantNtm(now);
             return;
         }
 
@@ -231,16 +234,14 @@ public class MilitiaWorld {
                 removeAttackerAt(i);
                 continue;
             }
-            refreshRoles(state);
-            // Golems of other mods hunt on the surface only while the surface militia is enabled.
-            if (state.surfaceExcluded && isSurface(mob)
-                    && !MonsterMilitiaConfig.isOverworldMilitia()) {
-                // Drop the remembered target as well, the mob leaves the militia here.
-                state.seenTarget = null;
-                mob.setAttackTarget(null);
+            if (!MonsterMilitiaConfig.isMilitiaAllowed(mob)) {
+                // The layer or dimension was disabled by a reload while the militia was active:
+                // leave this mob to its vanilla AI and stop tracking it.
+                deactivate(mob, state);
                 removeAttackerAt(i);
                 continue;
             }
+            refreshRoles(state);
             if (state.nextUpdate > now) {
                 continue;
             }
@@ -265,9 +266,35 @@ public class MilitiaWorld {
         for (int i = 0, size = this.attackers.size(); i < size; i++) {
             EntityLiving mob = this.attackers.get(i);
             MilitiaAttacker state = this.attackerStates.get(mob);
-            if (state != null) {
+            if (state != null && MonsterMilitiaConfig.isMilitiaAllowed(mob)) {
                 MilitiaEquipment.equipOnce(mob, state, this.world.rand);
             }
+        }
+    }
+
+    /**
+     * Lets a tracked mob use an already-held NTM gun or grenade while the militia sleeps. The mod
+     * keeps the vanilla target of the mob; no militia goals, no remembered target and no new gear
+     * are involved, so the only difference to vanilla AI is the weapon the mob already carries.
+     * Passing a {@code null} target still strips the native NTM fire goal from the mob.
+     */
+    private void updateDormantNtm(long now) {
+        if (!NtmCompat.isEnabled()) {
+            return;
+        }
+        for (int i = 0, size = this.attackers.size(); i < size; i++) {
+            EntityLiving mob = this.attackers.get(i);
+            MilitiaAttacker state = this.attackerStates.get(mob);
+            if (mob == null || state == null || !state.isValid() || mob.world != this.world
+                    || !MonsterMilitiaConfig.isMilitiaAllowed(mob)) {
+                continue;
+            }
+            EntityLivingBase target = mob.getAttackTarget();
+            if (target != null && (target.world != this.world || !target.isEntityAlive()
+                    || !mob.getEntitySenses().canSee(target))) {
+                target = null;
+            }
+            NtmCompat.update(mob, target, state, now);
         }
     }
 
@@ -275,31 +302,36 @@ public class MilitiaWorld {
      * Hands the tracked mobs back to their vanilla AI when the active time is over: the injected
      * target goals and the hold goal are removed, a running crossing or stair climb is stopped and
      * the targets the militia picked are dropped. The gear a mob already received stays - the
-     * militia sleeps, it does not disarm itself. Everything is added again by {@link #addGoals()} on
+     * militia sleeps, it does not disarm itself. Already-held NTM guns and grenades keep working
+     * through {@link #updateDormantNtm(long)}. Everything is added again by {@link #addGoals()} on
      * the next activation.
      */
     private void goDormant() {
         for (int i = 0, size = this.attackers.size(); i < size; i++) {
             EntityLiving mob = this.attackers.get(i);
-            if (mob == null) {
-                continue;
-            }
-            // The seen target has to go first (same order as in disableMilitia): clearing the attack
-            // target alone would restore the remembered one right away.
-            MilitiaAttacker state = this.attackerStates.get(mob);
-            if (state != null) {
-                state.seenTarget = null;
-                state.resetBridge();
-                state.resetClimb();
-                // A follower must not keep a stair step over the dormancy: the hold goal is removed
-                // below, so nothing would walk it any more.
-                state.resetFollow();
-            }
-            MilitiaEvents.removeMilitiaGoals(mob);
-            mob.setAttackTarget(null);
-            mob.setRevengeTarget(null);
-            mob.getNavigator().clearPath();
+            deactivate(mob, this.attackerStates.get(mob));
         }
+    }
+
+    /** Drops every militia goal and target of one mob; the gear in its slots is left alone. */
+    private void deactivate(EntityLiving mob, MilitiaAttacker state) {
+        if (mob == null) {
+            return;
+        }
+        // The seen target has to go first (same order as in disableMilitia): clearing the attack
+        // target alone would restore the remembered one right away.
+        if (state != null) {
+            state.seenTarget = null;
+            state.resetBridge();
+            state.resetClimb();
+            // A follower must not keep a stair step over the dormancy: the hold goal is removed
+            // below, so nothing would walk it any more.
+            state.resetFollow();
+        }
+        MilitiaEvents.removeMilitiaGoals(mob);
+        mob.setAttackTarget(null);
+        mob.setRevengeTarget(null);
+        mob.getNavigator().clearPath();
     }
 
     /** Refreshes the cached config roles of the mob; a single comparison when nothing changed. */
@@ -321,8 +353,10 @@ public class MilitiaWorld {
         // The builder block follows the role: it is given on registration and again whenever the
         // roles are refreshed, so an existing mob becomes a builder after a config reload too.
         // Outside the active time nothing new is handed out (equipWaiting() catches up on the next
-        // activation), so a mob that loads its chunk in the daytime stays fully vanilla.
-        if (MonsterMilitiaConfig.isActiveNow(this.world)) {
+        // activation), so a mob that loads its chunk in the daytime stays fully vanilla. The same
+        // applies to a layer or dimension that is disabled by its militia_* flag.
+        if (MonsterMilitiaConfig.isActiveNow(this.world)
+                && MonsterMilitiaConfig.isMilitiaAllowed(mob)) {
             MilitiaEquipment.equipBuilderBlock(mob, state);
         }
         // A reload may have enabled or disabled inject_vanilla_goals or attack_animals. The hold
@@ -1031,16 +1065,13 @@ public class MilitiaWorld {
         if (!MonsterMilitiaConfig.isModEnabled()) {
             return null;
         }
-        if (mob == null || mob.world != this.world || !MonsterMilitiaMod.isIncludedAttacker(mob)) {
+        if (mob == null || mob.world != this.world || !MonsterMilitiaMod.isIncludedAttacker(mob)
+                || !MonsterMilitiaConfig.isMilitiaAllowed(mob)) {
             return null;
         }
         MilitiaAttacker existing = this.attackerStates.get(mob);
         if (existing != null) {
             return existing;
-        }
-        if (isSurface(mob) && MonsterMilitiaMod.isSurfaceExcluded(mob)
-                && !MonsterMilitiaConfig.isOverworldMilitia()) {
-            return null;
         }
         MilitiaAttacker state = new MilitiaAttacker(mob, this.attackers.size());
         this.attackerStates.put(mob, state);
@@ -1050,7 +1081,8 @@ public class MilitiaWorld {
         // A mob that is registered outside the active time stays vanilla: no gear is rolled here,
         // equipWaiting() does it on the first active tick. The gate is inside registerAttacker
         // because this is the only equip site that is reached while the militia sleeps.
-        if (MonsterMilitiaConfig.isActiveNow(this.world)) {
+        if (MonsterMilitiaConfig.isActiveNow(this.world)
+                && MonsterMilitiaConfig.isMilitiaAllowed(mob)) {
             MilitiaEquipment.equipOnce(mob, state, this.world.rand);
         }
         return state;

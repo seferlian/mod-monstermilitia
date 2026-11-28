@@ -7,6 +7,7 @@ import java.util.Set;
 
 import com.monstermilitia.config.Schedule;
 
+import net.minecraft.entity.Entity;
 import net.minecraft.world.World;
 import net.minecraftforge.common.config.ConfigCategory;
 import net.minecraftforge.common.config.Configuration;
@@ -445,10 +446,12 @@ public final class MonsterMilitiaConfig {
         enableMod = configuration.getBoolean("enable_mod", CATEGORY, enableMod,
                 "Master switch of the mod; /militia on|off changes this value");
         militiaOverworld = configuration.getString("militia_overworld", CATEGORY, militiaOverworld,
-                "Militia Overworld Surface. Options: ALWAYS, NEVER (moon phases are set by active_days)",
+                "Militia Overworld Surface. Options: ALWAYS, NEVER (moon phases are set by active_days; "
+                        + "active_time and the other schedule keys still apply)",
                 MILITIA_MODES);
         militiaUnderground = configuration.getString("militia_underground", CATEGORY, militiaUnderground,
-                "Militia Overworld Underground. Options: ALWAYS, NEVER (moon phases are set by active_days)",
+                "Militia Overworld Underground. Options: ALWAYS, NEVER (moon phases are set by active_days; "
+                        + "active_time and the other schedule keys still apply)",
                 MILITIA_MODES);
         overworldMode = MonsterMilitiaConfigEnum.fromString("militia_overworld", militiaOverworld);
         undergroundMode = MonsterMilitiaConfigEnum.fromString("militia_underground", militiaUnderground);
@@ -905,11 +908,18 @@ public final class MonsterMilitiaConfig {
     }
 
     /**
-     * Central switch of the mod: combines {@code active_dimID}, {@code passive_days},
-     * {@code active_days} and {@code active_time}.
+     * Central switch of the mod: combines the {@code militia_*} dimension flags,
+     * {@code active_dimID}, {@code passive_days}, {@code active_days} and {@code active_time}.
+     *
+     * <p>The Overworld is active while at least one of {@code militia_overworld} and
+     * {@code militia_underground} is enabled; the layer itself is checked per mob by
+     * {@link #isMilitiaAllowed(Entity)}.</p>
      */
     public static boolean isActiveNow(World world) {
         if (!enableMod || world == null || world.isRemote) {
+            return false;
+        }
+        if (!isDimensionMilitiaEnabled(world)) {
             return false;
         }
         Schedule current = schedule;
@@ -931,6 +941,57 @@ public final class MonsterMilitiaConfig {
             dayTime += Schedule.TICKS_PER_DAY;
         }
         return current.isTimeActive(dayTime);
+    }
+
+    /**
+     * @return whether the dimension itself is enabled by {@code militia_nether} or
+     * {@code militia_dimensions}; the Overworld is enabled while either of its two layers is.
+     */
+    public static boolean isDimensionMilitiaEnabled(World world) {
+        if (world == null || world.isRemote) {
+            return false;
+        }
+        int dimension = world.provider.getDimension();
+        if (dimension == 0) {
+            return isOverworldMilitia() || isUndergroundMilitia();
+        }
+        if (dimension == -1) {
+            return militiaNether;
+        }
+        return militiaDimensions;
+    }
+
+    /**
+     * Whether the given entity may take part in the militia at all: its dimension and, in the
+     * Overworld, its layer must be enabled, its dimension must pass {@code active_dimID} and
+     * {@code passive_days} must have elapsed.
+     *
+     * <p>This is the physical eligibility gate used by events, equipment rolls and the dormant
+     * NTM exception. {@code active_days}/{@code active_time} are intentionally not checked here;
+     * combine this method with {@link #isActiveNow(World)} for the full active window.</p>
+     */
+    public static boolean isMilitiaAllowed(Entity entity) {
+        if (!enableMod || entity == null) {
+            return false;
+        }
+        World world = entity.world;
+        if (world == null || world.isRemote || !isDimensionMilitiaEnabled(world)) {
+            return false;
+        }
+        Schedule current = schedule;
+        if (current != null && !current.isDimensionActive(world.provider.getDimension())) {
+            return false;
+        }
+        if (getWorldDay(world) < passiveDays) {
+            return false;
+        }
+        if (world.provider.getDimension() == 0) {
+            if (entity.posY > surfaceLevel) {
+                return isOverworldMilitia();
+            }
+            return isUndergroundMilitia();
+        }
+        return true;
     }
 
     /** @return whether the surface militia is enabled, see {@code militia_overworld} */

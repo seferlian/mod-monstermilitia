@@ -70,7 +70,8 @@ public class MilitiaEvents {
             return;
         }
         World world = mob.world;
-        if (world == null || world.isRemote || !MonsterMilitiaConfig.isActiveNow(world)) {
+        if (world == null || world.isRemote || !MonsterMilitiaConfig.isActiveNow(world)
+                || !MonsterMilitiaConfig.isMilitiaAllowed(mob)) {
             return;
         }
         if (!MonsterMilitiaMod.isIncludedAttacker(mob)) {
@@ -495,6 +496,10 @@ public class MilitiaEvents {
         if (militiaWorld == null || militiaWorld.getAttackerState(mob) == null) {
             return;
         }
+        if (!MonsterMilitiaConfig.isActiveNow(victim.world)
+                || !MonsterMilitiaConfig.isMilitiaAllowed(victim)) {
+            return;
+        }
         if (MilitiaCombatItems.blocksHit(mob, event.getSource())) {
             MilitiaCombatItems.blockHit(mob, event.getSource(), event.getAmount());
             event.setCanceled(true);
@@ -549,7 +554,9 @@ public class MilitiaEvents {
         EntityLivingBase entity = event.getEntityLiving();
         World world = entity.world;
         if (world == null || world.isRemote || !entity.isBurning()
-                || !MonsterMilitiaMod.isIncludedAttacker(entity)) {
+                || !MonsterMilitiaMod.isIncludedAttacker(entity)
+                || !MonsterMilitiaConfig.isActiveNow(world)
+                || !MonsterMilitiaConfig.isMilitiaAllowed(entity)) {
             return;
         }
         // A helmet is the sun protection of the militia: it works with kill_mobs_daytime on as
@@ -597,13 +604,19 @@ public class MilitiaEvents {
         }
         EntityLivingBase entity = event.getEntityLiving();
         EntityLivingBase target = event.getTarget();
+        if (!(entity instanceof EntityLiving)) {
+            return;
+        }
+        // Outside the active window (and outside an enabled layer/dimension) the mob keeps its
+        // vanilla targeting, including the vanilla infighting rules.
+        if (!MonsterMilitiaConfig.isActiveNow(entity.world)
+                || !MonsterMilitiaConfig.isMilitiaAllowed(entity)) {
+            return;
+        }
         // Monsters must not fight each other - the whole horde shares one target.
         if (!MonsterMilitiaConfig.attackOtherMobs && entity instanceof EntityMob
                 && target instanceof EntityMob) {
             ((EntityMob) entity).setAttackTarget(null);
-            return;
-        }
-        if (!(entity instanceof EntityLiving)) {
             return;
         }
         MilitiaWorld militiaWorld = MonsterMilitiaMod.getExistingMilitiaWorld(entity.world);

@@ -23,7 +23,7 @@ The mod targets **Minecraft 1.12.2 / Forge 14.23.5.2847** and builds with
   `actions/setup-java`. The mod is compiled with a **Java 8** toolchain (`java.toolchain` in
   `build.gradle`) that Gradle provisions automatically through the foojay resolver declared in
   `settings.gradle`, so no JDK 8 has to be installed by hand.
-* `gradlew build` produces `build/libs/monstermilitia-1.12.2-1.2.1.jar` — already reobfuscated,
+* `gradlew build` produces `build/libs/monstermilitia-1.12.2-1.2.2.jar` — already reobfuscated,
   ready to be dropped into a `mods/` folder.
 * `gradlew runClient` starts the dev client (config is written to `run/config/monstermilitia.cfg`),
   `gradlew runServer` the dev server.
@@ -39,7 +39,7 @@ from `~/.gradle/jdks`, then 17, then anything) and forwards every argument to Gr
 ```bat
 dev.bat              :: start the dev client (= dev.bat runClient)
 dev.bat runServer    :: start the dev server
-dev.bat build        :: build build/libs/monstermilitia-1.12.2-1.2.1.jar
+dev.bat build        :: build build/libs/monstermilitia-1.12.2-1.2.2.jar
 dev.bat runClient --debug-jvm   :: wait for a debugger on port 5005
 ```
 
@@ -467,6 +467,12 @@ attacks, thrown grenades and the tool swing of an engineer are not affected.
   the throwable dynamite (`hbm:stick_dynamite`, an impact grenade has a negative fuse). The grenade
   uses the explosion of the NTM, so the militia gets the same blast a player would cause;
   `infinite_combat_items` decides whether the stack is used up.
+* **Dormant militia**: outside `active_days`/`active_time` a tracked attacker still fires an
+  already-held NTM gun or throws an already-held grenade at its own vanilla target, as long as its
+  dimension passes `active_dimID`, its Overworld layer passes the `militia_*` flags and
+  `passive_days` has elapsed. No militia target is assigned, no new gear is rolled and the native
+  NTM fire goal stays suppressed; only a target the mob can see is used. Without a target the
+  compat just keeps the native goal off the mob.
 
 ##### Universal grenade contents
 
@@ -640,7 +646,11 @@ full moon and the numbers are exactly `World#getMoonPhase()`, so `0` is the same
 slimes spawn and `4` is the new moon. Because the phase follows the actual moon, `/time set`
 shifts it, while `passive_days` counts the age of the world (`totalWorldTime`) and is not affected
 by `/time set`. `active_time` wraps around midnight and is evaluated with the current world time. A
-dimension must pass the `active_dimID` whitelist *and* the existing `militia_*` flags.
+dimension must pass the `active_dimID` whitelist *and* the existing `militia_*` flags. In the
+Overworld the layer is chosen per mob by `surface_level`: a mob above it needs
+`militia_overworld`, a mob below it needs `militia_underground`. Disabling both layers makes the
+Overworld inactive; `militia_nether` and `militia_dimensions` do the same for the Nether and modded
+dimensions.
 
 The phase is the phase of the whole day, not of its night: `world.getWorldTime() / 24000` only
 changes at the turn of the day, so `active_days = 0` makes the militia active for all 24 000 ticks of
@@ -658,11 +668,15 @@ Notes:
   the moon phases are controlled by `active_days` alone (`0` is the full moon).
 * `passive_days` is the grace period: no goals are injected and no digging happens before the world
   is old enough.
-* Outside the active time the mobs are fully vanilla: an attacker keeps the gear it already got (the
+* Outside the active time the mobs are vanilla again: an attacker keeps the gear it already got (the
   militia sleeps, it does not disarm itself), but it receives nothing new - no weapon, no armor, no
   bridge block - and its injected target goals and hold goal are removed, a running crossing or
   stair climb is stopped and its militia target is dropped. Everything comes back on the first
   active tick, together with the equipment roll that was skipped while the militia slept.
+  The documented exceptions are the `equipment_pickup` mode (a drop can still be equipped while the
+  militia sleeps) and already-held NTM guns or grenades: they keep firing at the vanilla target of
+  the mob while its dimension/layer is enabled, without militia goals or new gear. `equipment_pickup`
+  is controlled only by its own mode, not by the schedule.
 * Attackers and targets are registered through the entity join, chunk load/unload and death events;
   every 100 ticks a reconcile pass repairs anything that was missed (e.g. entities that were
   already loaded when the world state was created).
@@ -802,22 +816,22 @@ The tick loop is written to scale with the number of *nearby* mobs, not with the
 The build is the same everywhere - no machine-specific paths are committed:
 
 ```bat
-dev.bat build          :: local Windows checkout -> build/libs/monstermilitia-1.12.2-1.2.1.jar
+dev.bat build          :: local Windows checkout -> build/libs/monstermilitia-1.12.2-1.2.2.jar
 ```
 
 ```sh
 ./gradlew build        # local Linux/macOS checkout, or CI
 ```
 
-* `build/libs/monstermilitia-1.12.2-1.2.1.jar` is reobfuscated (`reobfJar` is a finalizer of `jar`)
+* `build/libs/monstermilitia-1.12.2-1.2.2.jar` is reobfuscated (`reobfJar` is a finalizer of `jar`)
   and can be dropped straight into `mods/`; the `...-dev.jar` next to it is the un-reobfuscated
   development jar and is not meant for players.
 * CI: [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on every push to `main`, on
   pull requests and manually (`workflow_dispatch`). It builds on Ubuntu with JDK 21, lets Gradle
   download the Java 8 toolchain, and uploads the reobfuscated jar as the `monstermilitia-jar`
   artifact of the run.
-* Release: push a tag, for example `git tag -a v1.2.1 -m "Monster Militia 1.2.1"` followed by
-  `git push origin v1.2.1`. The same workflow then creates a GitHub Release with generated release
+* Release: push a tag, for example `git tag -a v1.2.2 -m "Monster Militia 1.2.2"` followed by
+  `git push origin v1.2.2`. The same workflow then creates a GitHub Release with generated release
   notes and attaches the jar to it.
 
 ## License
