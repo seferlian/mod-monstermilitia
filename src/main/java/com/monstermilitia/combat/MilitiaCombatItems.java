@@ -45,6 +45,10 @@ import net.minecraftforge.fluids.FluidUtil;
  *
  * <p>The shield is not an attack: it is raised while the mob has a target and the blocking itself
  * happens in the damage event, see {@link #blocksHit(EntityLiving, DamageSource)}.</p>
+ *
+ * <p>A pearl or a charge is not thrown while another attacker of the militia stands on the way to
+ * the target ({@code avoid_friendly_fire}), see {@link MilitiaLineOfFire}. The spilled bucket is no
+ * projectile and stays unaffected.</p>
  */
 public final class MilitiaCombatItems {
 
@@ -81,14 +85,26 @@ public final class MilitiaCombatItems {
             state.nextLava = now + MonsterMilitiaConfig.hazardBucketInterval;
         }
         if (MonsterMilitiaConfig.enderPearlAttack && distance > MIN_THROW_DISTANCE
-                && distance <= MonsterMilitiaConfig.enderPearlRange && now >= state.nextPearl
-                && throwPearl(mob, target)) {
-            state.nextPearl = now + MonsterMilitiaConfig.enderPearlInterval;
+                && distance <= MonsterMilitiaConfig.enderPearlRange && now >= state.nextPearl) {
+            if (MilitiaLineOfFire.friendOnLine(mob, target)) {
+                // A pearl ignores entities, so a friend on the line would not be hit - but the mob
+                // would teleport through its own front line. Re-checked within a few ticks.
+                state.nextPearl = MilitiaLineOfFire.blockedCooldown(now,
+                        MonsterMilitiaConfig.enderPearlInterval);
+            } else if (throwPearl(mob, target)) {
+                state.nextPearl = now + MonsterMilitiaConfig.enderPearlInterval;
+            }
         }
         if (MonsterMilitiaConfig.thrownTntAttack && distance > MIN_THROW_DISTANCE
-                && distance <= MonsterMilitiaConfig.thrownTntRange && now >= state.nextTnt
-                && throwCharge(mob, target)) {
-            state.nextTnt = now + MonsterMilitiaConfig.thrownTntInterval;
+                && distance <= MonsterMilitiaConfig.thrownTntRange && now >= state.nextTnt) {
+            if (MilitiaLineOfFire.friendOnLine(mob, target)) {
+                // The charge flies at the target, not over the front line: a friend on the way would
+                // catch it or its blast.
+                state.nextTnt = MilitiaLineOfFire.blockedCooldown(now,
+                        MonsterMilitiaConfig.thrownTntInterval);
+            } else if (throwCharge(mob, target)) {
+                state.nextTnt = now + MonsterMilitiaConfig.thrownTntInterval;
+            }
         }
     }
 

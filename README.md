@@ -107,7 +107,7 @@ Changing the file while the game runs is applied on the next config (re)load.
 | `militia_underground` | `ALWAYS` | Underground militia: `ALWAYS`, `NEVER` (moon phases: `active_days`) |
 | `militia_nether` | `true` | Allow militia in the Nether |
 | `militia_dimensions` | `true` | Allow militia in modded dimensions |
-| `kill_mobs_daytime` | `true` | Militia mobs burn in daylight under the open sky, unless they wear a helmet; shade and roofs protect them, like the vanilla sun burn (`false` also stops the vanilla sun burn of zombies and skeletons) |
+| `kill_mobs_daytime` | `true` | Militia mobs burn in daylight under the open sky, unless they wear a helmet; shade, roofs, rain and water protect them, like the vanilla sun burn (`false` also stops the vanilla sun burn of zombies and skeletons) |
 | `attack_animals` | `true` | Mobs also target animals |
 | `attack_other_mobs` | `false` | Mobs may attack other monsters (friendly fire) |
 | `inject_vanilla_goals` | `true` | Add animal/golem/snowman target goals to attackers |
@@ -149,10 +149,12 @@ Changing the file while the game runs is applied on the next config (re)load.
 | `thrown_tnt_fuse` | `80` | Fuse (in ticks) of a thrown charge |
 | `thrown_tnt_range` | `24.0` | Maximum distance (in blocks) a charge is thrown at |
 | `infinite_combat_items` | `true` | A bucket, pearl and charge are not used up: the item stays in the off hand, only the cooldowns limit the attacks |
+| `avoid_friendly_fire` | `true` | A mob does not shoot or throw while another attacker of the militia stands on the line of fire to its target: NTM guns and grenades, ender pearls and thrown charges are held back, a wall between them still allows the attack (the bucket of `hazard_bucket_attack` is no projectile and unaffected) |
 | `ntm_compat` | `true` | Fire the guns and throw the grenades of HBM's Nuclear Tech (mod `hbm`, Community Edition or Extended Edition) when it is installed (see [NTM compat](#ntm-compat)); the items it may use are the `ntm_guns` / `ntm_grenades` sections of `monstermilitia_equipment.cfg`, the parts of a universal grenade are the `ntm_grenade_contents` section |
 | `ntm_gun_interval` | `10` | Ticks between two shots of one mob |
 | `ntm_gun_range` | `24.0` | Maximum distance (in blocks) at which a gun is fired |
 | `ntm_gun_miss_chance` | `0.2` | Chance (0–1) that a shot is aimed next to its target instead of at it; the gun still fires, the projectile just flies by (`0` = every shot hits) |
+| `ntm_gun_still_arms` | `false` | The mob does not swing its arm when it fires a gun; the shot (projectile, sound, rate of fire) is unchanged and melee attacks, grenades and tool swings keep their animation |
 | `ntm_grenade_interval` | `200` | Ticks between two thrown grenades of one mob |
 | `ntm_grenade_range` | `24.0` | Maximum distance (in blocks) at which a grenade is thrown |
 | `hazard_bucket_attack` | `true` | Attackers with a bucket of a hazardous fluid empty it on their target |
@@ -334,6 +336,15 @@ repeats before its interval has passed (a mob that carries a bucket and a pearl 
 one tick, the bucket needs a target within `hazard_bucket_range`, the pearl one beyond four blocks),
 and all of them need a living target.
 
+A pearl or a charge is not thrown while another attacker of the militia stands between the mob and
+its target (`avoid_friendly_fire`, default `true`): a charge would catch a friend of the front line,
+and a pearl ignores entities, so the friend would survive - but the mob would teleport into its own
+front line instead of closing in from behind it. The line is checked from the eyes of the shooter to
+the centre of the target, a wall in between ends the check early (a friend behind a wall never stops
+a throw), and a blocked throw is re-checked within four ticks instead of skipping its whole interval.
+The target itself never counts, so a mob that was ordered to fight another attacker
+(`attack_other_mobs`) still throws at it. The spilled bucket is no projectile and stays unaffected.
+
 * **Shield** (`shield_block`, `shield_durability`): a shield in the off hand is raised as soon as the
   mob has a target and blocks every hit that comes from the front - the vanilla test, i.e. the damage
   location has to be in front of the mob's look vector, arrows included. A blocked hit is cancelled,
@@ -402,11 +413,29 @@ never repeat before their interval has passed. A weapon whose code throws an exc
 gun that needs more of a player than a mob can provide) is skipped until the next config reload
 instead of disabling the whole compat.
 
+`avoid_friendly_fire` (default `true`) keeps the militia from shooting its own front line: a mob does
+not fire a gun or throw a grenade while another attacker of the militia stands between it and the
+point the projectile is aimed at. The check follows the shot itself - from the eyes of the shooter to
+the aim point of that shot, so the miss point of `ntm_gun_miss_chance` is used when a shot is rolled
+as a miss - a block in between ends it early (a friend behind a wall never blocks anything) and the
+target itself never counts, so a mob that was ordered to fight another attacker (`attack_other_mobs`)
+still fights it. A blocked attack is re-checked within four ticks instead of skipping its whole
+interval, so the mob fires as soon as its own front line has moved; the same key also holds back
+ender pearls and thrown charges (see [Combat items](#combat-items)). With `false` every mob shoots
+the way it did before: straight at its target, whatever stands in between.
+
 `ntm_gun_miss_chance` (default `0.2`) applies to the guns of both editions: a shot rolled as a miss
 is aimed sideways past the target (1.5–3 blocks, random side) and above or below its centre, so the
 gun fires with its own projectiles, sound, recoil and rate of fire, the projectile just flies by.
 The roll happens once per shot, the aim of that one shot decides it, and grenades are unaffected.
-`0` makes every shot hit again, `1` makes the militia shoot past the target every time.
+`0` makes every shot hit again, `1` makes the militia shoot past the target every time. On top of
+that the NTM adds the spread of the gun itself (the hip fire spread of a `Receiver` in the CE, the
+bullet configuration in the EE), so a share of the shots that are not rolled as a miss still misses -
+more with a shotgun or a submachine gun than with a rifle.
+
+`ntm_gun_still_arms` (default `false`) skips only the arm swing of a shot: the projectile leaves, the
+sound is played and `ntm_gun_interval` still paces the shots, the mob just keeps its arm still. Melee
+attacks, thrown grenades and the tool swing of an engineer are not affected.
 
 ##### Community Edition: Sedna guns
 
@@ -426,7 +455,11 @@ The roll happens once per shot, the aim of that one shot decides it, and grenade
   runs in the inventory of a player. The fire goal the NTM attaches to any mob that holds one of its
   guns (`MobUtil#addFireTask`, `EntityAIFireGun`) is removed again from a militia mob right after its
   join event: that goal fires the gun a second time on its own timer (which doubles the real rate of
-  fire) and a belt-fed gun crashes on the empty ammo inventory it hands to the magazine.
+  fire) and a belt-fed gun crashes on the empty ammo inventory it hands to the magazine. The goal is
+  only removed from a gun the compat fires itself and from every gun of `ntm_guns`; a gun the NTM
+  handed out itself and the compat cannot fire (a skelegun of a skeleton in a polluted chunk) keeps
+  its goal and its own shots. `ntm_gun_still_arms` skips only the arm swing of a shot, the projectile
+  leaves either way.
 * **Grenades** (`ntm_grenade_interval`, `ntm_grenade_range`): a grenade is carried in the off hand
   and thrown at a target from more than 4 and up to `ntm_grenade_range` blocks away. The flight is
   aimed ballistically like the vanilla charge, and both kinds of the NTM are supported: the universal
@@ -501,8 +534,9 @@ shoots, with the damage, penetration and effects the NTM defined for it.
   energy guns. The bullet is taken from the first entry of the configuration (`mainConfig.config`),
   which is the standard ammo of the gun; the pellet count of that bullet times the rounds of a cycle
   gives the projectiles of one shot, capped at 12. The mob is turned towards its target, the fire
-  sound of the configuration is played and the arm swings. No ammo and no durability is lost - a
-  shot costs the mob nothing, exactly like the CE side. `ntm_gun_interval` paces the shots.
+  sound of the configuration is played and the arm swings (unless `ntm_gun_still_arms` is on). No
+  ammo and no durability is lost - a shot costs the mob nothing, exactly like the CE side.
+  `ntm_gun_interval` paces the shots.
 * **Grenades**: all 42 throwable grenades of the EE are supported (`hbm:grenade_generic`,
   `hbm:grenade_frag`, `hbm:grenade_if_*`, ...), each with its own entity class and its own effect.
   The flight is aimed ballistically like the CE side, the thrower is set on the grenade (the
@@ -613,10 +647,10 @@ changes at the turn of the day, so `active_days = 0` makes the militia active fo
 the full moon, daylight included. The only key that narrows the militia to a part of the day is
 `active_time` (empty = the whole day, `13000-23000` or `19:00-05:00` = night only). An active day
 therefore still burns the attackers in the sun while `kill_mobs_daytime = true`, unless they wear a
-helmet (issued armor protects its wearer). Shade and roofs protect the mobs as well: the burn uses
-the same test as the vanilla sun burn (daytime, a bright enough spot and an open sky above the
-eyes). Set the key to `false` (and leave `active_time` empty) for a militia that hunts around the
-clock.
+helmet (issued armor protects its wearer). Shade, roofs, rain and water protect the mobs as well:
+the burn uses the same test as the vanilla sun burn (daytime, a bright enough spot, an open sky
+above the eyes and a dry mob). Set the key to `false` (and leave `active_time` empty) for a militia
+that hunts around the clock.
 
 Notes:
 

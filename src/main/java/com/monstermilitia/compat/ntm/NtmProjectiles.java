@@ -2,11 +2,14 @@ package com.monstermilitia.compat.ntm;
 
 import java.util.Random;
 
+import com.monstermilitia.combat.MilitiaLineOfFire;
+
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLiving;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.init.SoundEvents;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
 /**
@@ -14,7 +17,8 @@ import net.minecraft.world.World;
  *
  * <p>Both editions throw their grenades through an entity constructor that places the projectile
  * relative to the look direction of the thrower, so a mob has to be turned towards its target first
- * and the flight has to be aimed above the target to make up for the gravity of the grenade.</p>
+ * and the flight has to be aimed above the target to make up for the gravity of the grenade. A gun
+ * leaves along the same view axis, so its shots are aimed with the very same helper.</p>
  */
 public final class NtmProjectiles {
 
@@ -37,27 +41,19 @@ public final class NtmProjectiles {
     }
 
     /**
-     * Turns the mob towards the target, so a projectile that leaves along the view axis of the
-     * shooter hits what the mob is fighting instead of where its look helper happens to point.
+     * @return the point a shot rolled as a miss is aimed at ({@code ntm_gun_miss_chance}): the aim
+     *         point is shifted sideways past the target and above or below its centre, so the
+     *         projectile leaves along the same view axis but flies by. Bigger living targets are not
+     *         compensated, a miss is a miss.
      */
-    public static void aim(EntityLiving mob, EntityLivingBase target) {
-        aimAt(mob, target.posX, target.posY + (double) target.height * 0.5D, target.posZ);
-    }
-
-    /**
-     * Turns the mob next to the target instead of at it ({@code ntm_gun_miss_chance}): the aim point
-     * is shifted sideways past the target and above or below its centre, so the projectile leaves
-     * along the same view axis but flies by. Bigger living targets are not compensated, a miss is a
-     * miss.
-     */
-    public static void aimMiss(EntityLiving mob, EntityLivingBase target) {
-        double dx = target.posX - mob.posX;
-        double dz = target.posZ - mob.posZ;
+    public static Vec3d missPoint(EntityLiving mob, EntityLivingBase target) {
+        Vec3d centre = MilitiaLineOfFire.targetPoint(target);
+        double dx = centre.x - mob.posX;
+        double dz = centre.z - mob.posZ;
         double horizontal = MathHelper.sqrt(dx * dx + dz * dz);
         if (horizontal < 1.0E-4D) {
             // No direction to shift sideways (the mob stands inside the target), plain aim.
-            aim(mob, target);
-            return;
+            return centre;
         }
         Random rand = mob.getRNG();
         double side = MISS_SIDE_MIN + rand.nextDouble() * (MISS_SIDE_MAX - MISS_SIDE_MIN);
@@ -65,18 +61,21 @@ public final class NtmProjectiles {
             side = -side;
         }
         // Perpendicular of the line of fire in the XZ plane.
-        double x = target.posX - dz / horizontal * side;
-        double z = target.posZ + dx / horizontal * side;
-        double y = target.posY + (double) target.height * 0.5D
-                + (rand.nextDouble() * 2.0D - 1.0D) * MISS_VERTICAL;
-        aimAt(mob, x, y, z);
+        double x = centre.x - dz / horizontal * side;
+        double z = centre.z + dx / horizontal * side;
+        double y = centre.y + (rand.nextDouble() * 2.0D - 1.0D) * MISS_VERTICAL;
+        return new Vec3d(x, y, z);
     }
 
-    /** Points the whole body of the mob at the given point. */
-    private static void aimAt(EntityLiving mob, double x, double y, double z) {
-        double dx = x - mob.posX;
-        double dz = z - mob.posZ;
-        double dy = y - (mob.posY + (double) mob.getEyeHeight());
+    /**
+     * Points the whole body of the mob at the given point, so a projectile that leaves along the view
+     * axis of the shooter hits what the mob is fighting instead of where its look helper happens to
+     * point.
+     */
+    public static void aimAt(EntityLiving mob, Vec3d point) {
+        double dx = point.x - mob.posX;
+        double dz = point.z - mob.posZ;
+        double dy = point.y - (mob.posY + (double) mob.getEyeHeight());
         double horizontal = MathHelper.sqrt(dx * dx + dz * dz);
         float yaw = (float) (MathHelper.atan2(dz, dx) * (180.0D / Math.PI)) - 90.0F;
         float pitch = (float) (-(MathHelper.atan2(dy, horizontal) * (180.0D / Math.PI)));

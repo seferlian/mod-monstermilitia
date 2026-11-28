@@ -570,14 +570,20 @@ public class MilitiaEvents {
     }
 
     /**
-     * @return whether the entity stands in the sun, using the same test as the vanilla sun burn
+     * @return whether the sun would burn the entity, using the same test as the vanilla sun burn
      *         of zombies and skeletons: daytime, a bright enough spot and an open sky above the
-     *         eyes. A mob in the shade or under a roof is not in the sun, even when the sky light
+     *         eyes. A mob in the shade or under a roof is not burned, even when the sky light
      *         around it is high.
      */
     public static boolean isInSunlight(EntityLivingBase entity) {
         World world = entity.world;
         if (world == null || !world.isDaytime() || entity.getBrightness() <= 0.5F) {
+            return false;
+        }
+        // Rain and water extinguish the vanilla sun burn: EntityLivingBase#onEntityUpdate clears
+        // the fire of a wet entity every tick (isWet() covers water and rain above the mob), so a
+        // wet mob is never left burning by the sun either.
+        if (entity.isWet()) {
             return false;
         }
         return world.canSeeSky(new BlockPos(entity.posX,

@@ -244,6 +244,16 @@ public final class MonsterMilitiaConfig {
     public static boolean infiniteCombatItems = true;
 
     /**
+     * A mob holds its ranged attack while another attacker of the militia stands on the line of
+     * fire: the shot or throw would hit a friend between the mob and its target. The line is checked
+     * from the eyes of the shooter to the point the projectile is aimed at (the miss point of
+     * {@code ntm_gun_miss_chance} included), a block in between ends it early, so a friend behind a
+     * wall does not stop an attack. Applies to the NTM guns and grenades, ender pearls and thrown
+     * charges; the spilled bucket of {@code hazard_bucket_attack} is no projectile and unaffected.
+     */
+    public static boolean avoidFriendlyFire = true;
+
+    /**
      * Compatibility with HBM's Nuclear Tech (modid {@code hbm}, Community Edition or Extended
      * Edition): the militia fires the guns of that mod in the main hand and throws its grenades with
      * the off hand. The other mod stays optional (the CE is only a compile time dependency, the EE
@@ -263,10 +273,17 @@ public final class MonsterMilitiaConfig {
     public static double ntmGunRange = 24.0D;
     /**
      * Chance (0..1) that a shot of an NTM gun is aimed next to the target instead of at it. The gun
-     * fires anyway (ammo, sound, fire animation, {@code ntm_gun_interval}), so a mob with a gun keeps
-     * looking dangerous while it still misses sometimes. {@code 0} turns every shot into a hit.
+     * fires anyway (ammo, sound, fire animation unless {@code ntm_gun_still_arms} is on,
+     * {@code ntm_gun_interval}), so a mob with a gun keeps looking dangerous while it still misses
+     * sometimes. {@code 0} turns every shot into a hit.
      */
     public static float ntmGunMissChance = 0.2F;
+    /**
+     * A mob keeps the arm of its main hand still while it fires a gun: the shot itself is unchanged
+     * (projectile, sound, {@code ntm_gun_interval}), only the swing animation is skipped. Melee
+     * attacks, grenade throws and the tool swing of an engineer are not affected.
+     */
+    public static boolean ntmGunStillArms = false;
     /** Ticks between two thrown grenades of the same mob. */
     public static int ntmGrenadeInterval = 200;
     /** Maximum distance (in blocks) at which an NTM grenade is thrown. */
@@ -440,9 +457,9 @@ public final class MonsterMilitiaConfig {
         militiaDimensions = configuration.getBoolean("militia_dimensions", CATEGORY, militiaDimensions,
                 "Allow monster militia in other modded dimensions");
         killMobsDaytime = configuration.getBoolean("kill_mobs_daytime", CATEGORY, killMobsDaytime,
-                "All mobs burn in daylight under the open sky if true (shade and roofs protect, "
-                        + "like the vanilla sun burn); false also stops the vanilla sun burn "
-                        + "of the militia mobs (see MilitiaEvents#onLivingUpdate)");
+                "All mobs burn in daylight under the open sky if true (shade, roofs, rain and water "
+                        + "protect them, like the vanilla sun burn); false also stops the vanilla "
+                        + "sun burn of the militia mobs (see MilitiaEvents#onLivingUpdate)");
         attackAnimals = configuration.getBoolean("attack_animals", CATEGORY, attackAnimals,
                 "Mobs will target animals if true");
         attackOtherMobs = configuration.getBoolean("attack_other_mobs", CATEGORY, attackOtherMobs,
@@ -525,6 +542,12 @@ public final class MonsterMilitiaConfig {
                 "The bucket, pearl and charge of a mob are not used up: a bucket stays filled and the "
                         + "item stays in the off hand, only the attack cooldowns limit them (false = "
                         + "one use per item)");
+        avoidFriendlyFire = configuration.getBoolean("avoid_friendly_fire", CATEGORY,
+                avoidFriendlyFire,
+                "A mob does not shoot or throw while another attacker of the militia stands on the "
+                        + "line of fire to its target (NTM guns and grenades, ender pearls, thrown "
+                        + "charges); a wall between them still allows the attack, the bucket of "
+                        + "hazard_bucket_attack is unaffected");
         // HBM's Nuclear Tech is optional: the compat module does nothing without it, and the guns
         // and grenades it may use live in the equipment file (sections ntm_guns / ntm_grenades).
         // Both editions of that mod are supported (Community Edition and Extended Edition), the
@@ -544,6 +567,10 @@ public final class MonsterMilitiaConfig {
                 "Chance (0..1) that a shot is aimed next to the target instead of at it; the gun "
                         + "still fires, so a mob keeps its rate of fire and only misses (0 = every "
                         + "shot hits)");
+        ntmGunStillArms = configuration.getBoolean("ntm_gun_still_arms", CATEGORY, ntmGunStillArms,
+                "A mob does not swing its arm when it fires a gun; the shot itself is unchanged, "
+                        + "only the animation is skipped (melee, grenades and tool swings keep "
+                        + "theirs)");
         ntmGrenadeInterval = configuration.getInt("ntm_grenade_interval", CATEGORY,
                 ntmGrenadeInterval, 20, 72000,
                 "Ticks between two thrown grenades of the same mob");

@@ -27,6 +27,7 @@ import com.hbm.items.weapon.sedna.mags.MagazineInfinite;
 import com.hbm.items.weapon.sedna.mags.MagazineSingleTypeBase;
 import com.monstermilitia.MonsterMilitiaConfig;
 import com.monstermilitia.MonsterMilitiaMod;
+import com.monstermilitia.combat.MilitiaLineOfFire;
 import com.monstermilitia.world.MilitiaAttacker;
 
 import net.minecraft.entity.Entity;
@@ -40,6 +41,7 @@ import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.EnumHand;
 import net.minecraft.util.SoundEvent;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
 /**
@@ -64,6 +66,10 @@ import net.minecraft.world.World;
  * {@code ntm_gun_interval} allows, and it crashes on belt fed guns: it hands an empty ammo
  * inventory to {@code MagazineBelt#useUpAmmo}, which does not tolerate one. The goal is therefore
  * removed from a militia mob, see {@link #removeNativeFireTask(EntityLiving)}.</p>
+ *
+ * <p>A mob holds its fire while another attacker of the militia stands on the line of fire to its
+ * target ({@code avoid_friendly_fire}), see {@link MilitiaLineOfFire}. Guns and grenades share that
+ * check, and a blocked attack is retried within a few ticks instead of skipping its whole interval.</p>
  */
 final class NtmCombat {
 
@@ -109,13 +115,28 @@ final class NtmCombat {
             return;
         }
         double distance = mob.getDistance(target);
-        if (distance <= MonsterMilitiaConfig.ntmGunRange && now >= state.nextNtmGun
-                && fireGun(mob, target, missRoll(mob))) {
-            state.nextNtmGun = now + MonsterMilitiaConfig.ntmGunInterval;
+        if (distance <= MonsterMilitiaConfig.ntmGunRange && now >= state.nextNtmGun) {
+            // The point of this shot: the target, or a point next to it when the miss roll failed.
+            Vec3d point = missRoll(mob) ? NtmProjectiles.missPoint(mob, target)
+                    : MilitiaLineOfFire.targetPoint(target);
+            if (MilitiaLineOfFire.friendOnLine(mob, target, point)) {
+                // A friend stands in the line of fire: the shot is re-checked within a few ticks
+                // instead of losing the whole interval, so the mob fires as soon as the way is free.
+                state.nextNtmGun = MilitiaLineOfFire.blockedCooldown(now,
+                        MonsterMilitiaConfig.ntmGunInterval);
+            } else if (fireGun(mob, point)) {
+                state.nextNtmGun = now + MonsterMilitiaConfig.ntmGunInterval;
+            }
         }
         if (distance > MIN_THROW_DISTANCE && distance <= MonsterMilitiaConfig.ntmGrenadeRange
-                && now >= state.nextNtmGrenade && throwGrenade(mob, target)) {
-            state.nextNtmGrenade = now + MonsterMilitiaConfig.ntmGrenadeInterval;
+                && now >= state.nextNtmGrenade) {
+            Vec3d point = MilitiaLineOfFire.targetPoint(target);
+            if (MilitiaLineOfFire.friendOnLine(mob, target, point)) {
+                state.nextNtmGrenade = MilitiaLineOfFire.blockedCooldown(now,
+                        MonsterMilitiaConfig.ntmGrenadeInterval);
+            } else if (throwGrenade(mob, target, point)) {
+                state.nextNtmGrenade = now + MonsterMilitiaConfig.ntmGrenadeInterval;
+            }
         }
     }
 
@@ -125,12 +146,23 @@ final class NtmCombat {
      * own timer next to {@link #fireGun(EntityLiving, EntityLivingBase, boolean)} and crashes on a
      * belt fed gun, so a militia mob must not run it.
      *
-     * @return whether the mob holds an NTM gun and the goal is therefore gone (removed now or never
-     *         added); {@code false} while the main hand has no gun yet, the mob is checked again
+     * <p>Only a gun the compat fires itself loses the goal, plus every gun of {@code ntm_guns}: a
+     * mob that was armed before {@code ntm_compat} was switched off would run the goal again, and a
+     * belt fed gun crashes the server on the empty ammo inventory of the goal. A gun the NTM handed
+     * out itself - a skelegun of a skeleton in a polluted chunk - keeps its goal while the compat
+     * cannot fire it, otherwise the mob would carry a gun it never shoots.</p>
+     *
+     * @return whether the mob holds a gun the goal is removed from (now or never added);
+     *         {@code false} while the main hand has no gun yet or holds one the compat leaves to
+     *         the NTM, the mob is checked again
      */
     static boolean removeNativeFireTask(EntityLiving mob) {
-        if (!(mob.getItemStackFromSlot(EntityEquipmentSlot.MAINHAND).getItem()
-                instanceof ItemGunBaseNT)) {
+        ItemStack gun = mob.getItemStackFromSlot(EntityEquipmentSlot.MAINHAND);
+        if (!(gun.getItem() instanceof ItemGunBaseNT)) {
+            return false;
+        }
+        if (!NtmEquipment.isConfiguredGun(gun)
+                && !(MonsterMilitiaConfig.ntmCompat && NtmEquipment.findReceiver(gun) != null)) {
             return false;
         }
         // Copy first: removeTask() modifies the very set that would be iterated.
@@ -157,13 +189,13 @@ final class NtmCombat {
     }
 
     /**
-     * Fires the gun of the main hand once.
+     * Fires the gun of the main hand once at the given point.
      *
-     * @param miss whether the shot is rolled as a miss ({@code ntm_gun_miss_chance}); the gun fires
-     *        anyway, only the aim is shifted next to the target
+     * @param point the point the shot is aimed at: the target, or a point next to it when the shot
+     *        is rolled as a miss ({@code ntm_gun_miss_chance})
      * @return whether the gun fired
      */
-    private static boolean fireGun(EntityLiving mob, EntityLivingBase target, boolean miss) {
+    private static boolean fireGun(EntityLiving mob, Vec3d point) {
         ItemStack gun = mob.getItemStackFromSlot(EntityEquipmentSlot.MAINHAND);
         Receiver receiver = NtmEquipment.findReceiver(gun);
         if (receiver == null) {
@@ -187,12 +219,7 @@ final class NtmCombat {
         }
         // The projectile of the gun leaves along the view axis of the shooter, and the fire lambda
         // only knows the rotation of the entity - so the mob is turned before it pulls the trigger.
-        // A shot that is rolled as a miss is aimed past the target instead of at it.
-        if (miss) {
-            NtmProjectiles.aimMiss(mob, target);
-        } else {
-            NtmProjectiles.aim(mob, target);
-        }
+        NtmProjectiles.aimAt(mob, point);
         if (!prepare(receiver, gun, mob.getRNG())) {
             return false;
         }
@@ -207,7 +234,10 @@ final class NtmCombat {
         // The shot used up a round of the magazine, so it is filled for the next one.
         prepare(receiver, gun, mob.getRNG());
         playFireSound(mob, receiver, gun);
-        mob.swingArm(EnumHand.MAIN_HAND);
+        if (!MonsterMilitiaConfig.ntmGunStillArms) {
+            // Only the animation is skipped, the shot went out above already.
+            mob.swingArm(EnumHand.MAIN_HAND);
+        }
         return true;
     }
 
@@ -216,9 +246,10 @@ final class NtmCombat {
      * of {@link com.monstermilitia.combat.MilitiaCombatItems}: the projectile is in the air for about one
      * tick per block and the vertical speed compensates the gravity it loses on the way.
      *
+     * @param point the point the throw is aimed at, the centre of the target
      * @return whether a grenade was thrown
      */
-    private static boolean throwGrenade(EntityLiving mob, EntityLivingBase target) {
+    private static boolean throwGrenade(EntityLiving mob, EntityLivingBase target, Vec3d point) {
         ItemStack offhand = mob.getItemStackFromSlot(EntityEquipmentSlot.OFFHAND);
         if (!NtmEquipment.isConfiguredGrenade(offhand)) {
             return false;
@@ -232,8 +263,8 @@ final class NtmCombat {
         }
         World world = mob.world;
         // The thrower constructors of the NTM place the grenade relative to the look direction of the
-        // mob, so it is turned towards the target like it is for a shot.
-        NtmProjectiles.aim(mob, target);
+        // mob, so it is turned towards the aim point like it is for a shot.
+        NtmProjectiles.aimAt(mob, point);
         Entity grenade = spawnGrenade(world, mob, offhand);
         if (grenade == null || !NtmProjectiles.lob(mob, target, grenade)) {
             return false;

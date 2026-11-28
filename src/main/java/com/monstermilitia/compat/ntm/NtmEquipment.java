@@ -60,6 +60,8 @@ final class NtmEquipment {
     private static final List<ItemStack> GUNS = new ArrayList<>();
     /** Every configured grenade, one stack each. */
     private static final List<ItemStack> GRENADES = new ArrayList<>();
+    /** Normalized ids of {@link #GUNS}, so a held stack can be recognized cheaply. */
+    private static final Set<String> GUN_IDS = new HashSet<>();
     /** Normalized ids of {@link #GRENADES}, so a held stack can be recognized cheaply. */
     private static final Set<String> GRENADE_IDS = new HashSet<>();
     /** Parts of {@code hbm:grenade_universal}, filtered by {@code ntm_grenade_contents}. */
@@ -76,13 +78,14 @@ final class NtmEquipment {
     /** Re-reads both sections of the equipment pool, called on init and on every config reload. */
     static void reload() {
         GUNS.clear();
+        GUN_IDS.clear();
         GRENADES.clear();
         GRENADE_IDS.clear();
         GRENADE_FILLINGS.clear();
         GRENADE_SHELLS.clear();
         GRENADE_FUZES.clear();
         collect(EquipmentLibrary.getPool(EquipmentType.NTM_GUNS), "ntm_guns", "gun",
-                NtmEquipment::isGun, GUNS, new HashSet<>());
+                NtmEquipment::isGun, GUNS, GUN_IDS);
         collect(EquipmentLibrary.getPool(EquipmentType.NTM_GRENADES), "ntm_grenades", "grenade",
                 NtmEquipment::isGrenade, GRENADES, GRENADE_IDS);
         readGrenadeContents();
@@ -278,6 +281,11 @@ final class NtmEquipment {
             }
         }
         return result;
+    }
+
+    /** @return whether the stack is a gun of {@code ntm_guns}, the ones the compat fires itself */
+    static boolean isConfiguredGun(ItemStack stack) {
+        return !stack.isEmpty() && !GUN_IDS.isEmpty() && GUN_IDS.contains(idOf(stack));
     }
 
     /** @return whether the stack is a configured grenade, only those are thrown */

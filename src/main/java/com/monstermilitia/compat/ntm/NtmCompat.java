@@ -211,8 +211,11 @@ public final class NtmCompat {
      * {@code ntm_gun_interval}), and a belt fed gun crashes the server: the goal drives the gun with
      * an empty ammo inventory and {@code MagazineBelt#useUpAmmo} does not tolerate one.</p>
      *
-     * <p>Runs while {@code ntm_compat} is off as well: a mob that was armed before the config was
-     * switched keeps the goal otherwise. The Extended Edition has no such goal.</p>
+     * <p>Runs while {@code ntm_compat} is off as well, but then only for a gun of
+     * {@code ntm_guns}: a mob that was armed before the config was switched keeps the goal
+     * otherwise, and a belt fed gun would crash it. A gun the compat cannot fire and the NTM handed
+     * out itself (a skelegun of a skeleton in a polluted chunk) keeps its goal and its own shots.
+     * The Extended Edition has no such goal.</p>
      */
     public static void suppressNativeFireTask(EntityLiving mob, MilitiaAttacker state) {
         if (mob == null || state == null || state.ntmFireTaskStripped || !isAvailable() || broken
