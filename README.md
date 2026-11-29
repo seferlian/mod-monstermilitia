@@ -203,6 +203,11 @@ Changing the file while the game runs is applied on the next config (re)load.
 | `protected_blocks_mode` | `BLACKLIST` | `BLACKLIST` = the listed blocks are untouchable, `WHITELIST` = only the listed blocks may be destroyed or replaced |
 | `bridge_blocks` | `minecraft:glass` | Bridge materials, every engineer picks its own block from the list (empty = wooden planks) |
 
+A mob with `{NoAI:1b}` is never managed by the militia. Vanilla parks the whole AI of such a mob (its
+target and task lists, its navigator), and the mod lets go of it as well: it is not registered, gets no
+gear, fires no gun, throws no grenade, digs no tunnel and does not hit back when a player hurts it. The
+mob is picked up again on the next tick after the tag is removed.
+
 #### Equipment
 
 `give_equipment` hands a weapon, armor and an off hand item (an engineer a bridge block, everyone
@@ -421,8 +426,16 @@ as a miss - a block in between ends it early (a friend behind a wall never block
 target itself never counts, so a mob that was ordered to fight another attacker (`attack_other_mobs`)
 still fights it. A blocked attack is re-checked within four ticks instead of skipping its whole
 interval, so the mob fires as soon as its own front line has moved; the same key also holds back
-ender pearls and thrown charges (see [Combat items](#combat-items)). With `false` every mob shoots
-the way it did before: straight at its target, whatever stands in between.
+ender pearls and thrown charges (see [Combat items](#combat-items)).
+
+The key also covers the attacks the mod does not fire itself. A skeleton keeps its vanilla bow (the
+equipment only fills an empty main hand), a blaze throws its own fireballs, a witch its potions, and a
+gun of an edition the compat leaves alone fires through its own goal: none of those ask the mod before
+the shot leaves. Instead the rule is enforced on the projectile - a shot that is about to hit another
+attacker is dropped and flies on, so it passes its own front line and can still reach the target it was
+aimed at. For the projectiles that run their own hit test (the bullets of the NTM) the damage of the hit
+is dropped instead. With `false` every mob shoots the way it did before: straight at its target,
+whatever stands in between.
 
 `ntm_gun_miss_chance` (default `0.2`) applies to the guns of both editions: a shot rolled as a miss
 is aimed sideways past the target (1.5–3 blocks, random side) and above or below its centre, so the
@@ -710,8 +723,12 @@ Notes:
   for 20 ticks per mob. A partial path alone does not count as blocked: the vanilla finder stops
   after 200 nodes and at its search range, so a path that ends far away only means "the target is
   farther away than the search radius" and the mob keeps walking. Only a probe that ends within
-  three blocks of the mob proves a real obstacle (a sealed base, a wall right in front of it). The
-  vanilla finder treats water as expensive but passable, so a found path also
+  three blocks of the mob proves a real obstacle (a sealed base, a wall right in front of it). A
+  probe that never leaves the mob's own node is an obstacle too: a completely sealed mob has no cell
+  to walk to at all. Only a target on the mob's node or sharing an edge with it counts as reached
+  then - a diagonal neighbour still has the corner between the two and has to break the closest
+  straight wall first, which is why an engineer used to stand still in front of a boxed in player.
+  The vanilla finder treats water as expensive but passable, so a found path also
   has to stay dry: a route that crosses a column the engineer would have to bridge (lava, water
   deeper than one block) counts as blocked, otherwise an engineer would never start its bridge over
   an ocean. A ranged attacker (`IRangedAttackMob`, i.e. skeletons, snowmen, casters) that
@@ -731,9 +748,17 @@ Notes:
   movement goal with priority `0` suspends the melee goal of the mob for that time). A gap is
   bridged when the block ahead is lava, when it is water/liquid more than one block deep, or when
   the ground below is more than ten blocks away; shallow dips and short drops are simply walked
-  down. When the crossing makes no progress for about ten seconds (the block ahead is protected,
-  the step cannot be reached, ...) the mob gives up, drops its target and looks for a new one, so
-  it cannot be held on one spot forever.
+  down. The crossing keeps the engineer's own level, so a gap is closed the same way whether the
+  target stands on the engineer's height, one block above or one block below it; a column in front
+  of the engineer that holds neither a wall nor a gap and is too low for the mob (a one block high
+  tunnel) turns it towards the wall beside itself instead of leaving it in front of open air. Plain
+  open air never turns it: the mob walks into that column itself. When the crossing makes no
+  progress for about ten seconds (the block ahead is protected, the step cannot be reached, ...) the
+  mob gives up, drops its target and looks for a new one, so it cannot be held on one spot forever.
+  An engineer that dug through a column walks into the opening itself - within three blocks of its
+  target the world navigation is skipped and the vanilla melee goal cannot path to a sealed in
+  player, so that last step belongs to the digger - and keeps working on the next column behind it;
+  when even that step is refused it hits the block behind the opening from where it stands.
 * A target that is higher than one block is reached with a staircase instead of the old straight
   tower: an engineer builds one block up and one block to the side, so every step is a normal one
   block jump with a cleared head room and the rest of the militia can follow it up. Every step block

@@ -91,6 +91,11 @@ public class MilitiaRetaliation {
         if (!MonsterMilitiaConfig.isModEnabled() || !MonsterMilitiaConfig.enablePassiveRetaliation) {
             return;
         }
+        // {NoAI:1b}: the mob has no AI, so it must not hit back either - the melee hit of
+        // tryAttack() is applied by the mod directly and needs no task at all.
+        if (victim.isAIDisabled()) {
+            return;
+        }
         if (victim.world != this.militiaWorld.getWorld()
                 || !MonsterMilitiaMod.isRetaliatingAttacker(victim)) {
             return;
@@ -147,7 +152,7 @@ public class MilitiaRetaliation {
             }
             EntityCreature ally = (EntityCreature) neighbour;
             if (!ally.isEntityAlive() || ally.world != this.militiaWorld.getWorld()
-                    || !MonsterMilitiaMod.isRetaliatingAttacker(ally)) {
+                    || ally.isAIDisabled() || !MonsterMilitiaMod.isRetaliatingAttacker(ally)) {
                 continue;
             }
             if (ally instanceof EntityTameable && ((EntityTameable) ally).isOwner(attacker)) {
@@ -263,7 +268,10 @@ public class MilitiaRetaliation {
     private boolean isValid(Retaliation state, long now) {
         EntityCreature mob = state.mob;
         EntityPlayer attacker = state.attacker;
-        if (mob.world != this.militiaWorld.getWorld() || !mob.isEntityAlive() || now >= state.endTick) {
+        // A mob that was given {NoAI:1b} while it was retaliating is dropped here, so finish()
+        // restores its goals and its attack target instead of leaving the mod driven melee behind.
+        if (mob.world != this.militiaWorld.getWorld() || !mob.isEntityAlive() || mob.isAIDisabled()
+                || now >= state.endTick) {
             return false;
         }
         if (attacker == null || !attacker.isEntityAlive() || attacker.world != mob.world

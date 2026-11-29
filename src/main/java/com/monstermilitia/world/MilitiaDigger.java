@@ -67,6 +67,13 @@ public class MilitiaDigger extends MilitiaDiggerBase {
     /** Ticks the mob may spend walking onto a prepared stair step before it is put onto it. */
     private static final long CLIMB_WALK_TIMEOUT = 60L;
 
+    /**
+     * Distance (in blocks, XZ) within which the engineer takes the step into its own dug column
+     * itself. It is the distance the world navigation stops at ({@link MilitiaWorld}), farther away
+     * the mob is walked towards its target anyway and digging and walking must not fight each other.
+     */
+    private static final int STEP_REACH = 3;
+
     /** Ticks a stair step stays in the route memory of the world, counted from its placement. */
     private static final long ROUTE_MEMORY_TICKS = 2400L;
 
@@ -118,9 +125,26 @@ public class MilitiaDigger extends MilitiaDiggerBase {
         int dx = tx - sx;
         int dy = ty - sy;
         int dz = tz - sz;
+        // The engineer works along the dominant axis towards the target. Only a column that holds
+        // nothing to work on *and* does not even fit the mob (a one block high tunnel) is useless:
+        // a target that is diagonal to the wall leaves the engineer standing at the corner with open
+        // air in front of it while the column beside it is the wall to break. Plain open air is not
+        // a reason to turn: the mob walks into that column itself, and an engineer that tunnelled
+        // sideways next to its own corridor would be worse than the old behaviour.
         int xd = 0;
         int zd = 0;
-        if (Math.abs(dx) > Math.abs(dz)) {
+        if (dx != 0 && dz != 0) {
+            int cx = Integer.signum(dx);
+            int cz = Integer.signum(dz);
+            boolean preferX = Math.abs(dx) > Math.abs(dz);
+            boolean deadEndX = !isWorkable(sx + cx, sy, sz) && !canStand(mob, sx + cx, sy, sz);
+            boolean deadEndZ = !isWorkable(sx, sy, sz + cz) && !canStand(mob, sx, sy, sz + cz);
+            if ((preferX ? deadEndX : deadEndZ) && (preferX ? !deadEndZ : !deadEndX)) {
+                preferX = !preferX;
+            }
+            xd = preferX ? cx : 0;
+            zd = preferX ? 0 : cz;
+        } else if (dx != 0) {
             xd = (dx > 0) ? 1 : -1;
         } else {
             zd = (dz > 0) ? 1 : -1;
@@ -130,7 +154,7 @@ public class MilitiaDigger extends MilitiaDiggerBase {
         // the mob slipped into the water) would cancel the hold and drop it off the planks, so the
         // vertical branches are skipped until the shore is reached.
         if (builder && state != null && state.bridging) {
-            crossBridge(mob, state, sx, sy, sz, tx, tz);
+            crossBridge(mob, state, sx, sy, sz, xd, zd);
             return;
         }
 
@@ -189,10 +213,20 @@ public class MilitiaDigger extends MilitiaDiggerBase {
                     || tryAttack(mob, sx + xd, sy, sz + zd)) {
                 return;
             }
-            if (builder && isFreePass(sx + xd, sy, sz + zd) && isFreePass(sx + xd, sy - 1, sz + zd)
+            if (stepThrough(mob, sx, sy, sz, xd, zd, tx, tz)) {
+                return;
+            }
+            if (!builder) {
+                return;
+            }
+            if (isFreePass(sx + xd, sy, sz + zd) && isFreePass(sx + xd, sy - 1, sz + zd)
                     && isFreePass(sx + xd, sy - 2, sz + zd)) {
                 bridge(mob, state, sx + xd, sy, sz + zd);
+                return;
             }
+            // The target stands one block higher and the ground ahead is a real gap: the mob has to
+            // cross it on its own level before it can take the step up.
+            crossGap(mob, state, sx, sy, sz, xd, zd);
             return;
         }
 
@@ -201,26 +235,99 @@ public class MilitiaDigger extends MilitiaDiggerBase {
                     || tryAttack(mob, sx + xd, sy - 1, sz + zd)) {
                 return;
             }
-            if (builder && isBridgeGap(sx + xd, sy - 1, sz + zd)
+            if (stepThrough(mob, sx, sy, sz, xd, zd, tx, tz)) {
+                return;
+            }
+            if (!builder) {
+                return;
+            }
+            if (isBridgeGap(sx + xd, sy - 1, sz + zd)
                     && isFreePass(sx + xd, sy - 2, sz + zd)) {
                 bridge(mob, state, sx + xd, sy, sz + zd);
+                return;
             }
+            // Same as above for the target that stands one block lower: the crossing keeps the mob's
+            // level and the step down follows once the gap is closed.
+            crossGap(mob, state, sx, sy, sz, xd, zd);
             return;
         }
 
         if (tryAttack(mob, sx + xd, sy + 1, sz + zd) || tryAttack(mob, sx + xd, sy, sz + zd)) {
             return;
         }
-        if (!builder || !isBridgeGap(sx + xd, sy, sz + zd)) {
+        if (stepThrough(mob, sx, sy, sz, xd, zd, tx, tz)) {
             return;
+        }
+        if (builder) {
+            crossGap(mob, state, sx, sy, sz, xd, zd);
+        }
+    }
+
+    /**
+     * Follows the mob into the column it just dug through and, when even that does not work,
+     * reaches one block further.
+     *
+     * <p>The digger only ever works on the column right in front of the mob, so a second column of a
+     * thick obstacle is out of its reach. The mob used to be walked into its own hole by the world
+     * navigation only, which is skipped within three blocks of the target, and by the vanilla melee
+     * goal, which cannot path to a target that is sealed in. The player sits right behind the second
+     * column and the engineer stands in front of its own hole doing nothing, so it takes the step
+     * itself.</p>
+     *
+     * @return whether the mob walked in, damaged the next block or is already on its way
+     */
+    private boolean stepThrough(EntityLiving mob, int sx, int sy, int sz, int xd, int zd,
+            int tx, int tz) {
+        int tdx = tx - sx;
+        int tdz = tz - sz;
+        if (tdx * tdx + tdz * tdz > STEP_REACH * STEP_REACH) {
+            // Farther away the world navigation walks the mob towards its target already: a step
+            // order of the digger would only replace that path with a single block.
+            return false;
+        }
+        int nx = sx + xd;
+        int nz = sz + zd;
+        if ((nx == tx && nz == tz) || isBridgeGap(nx, sy, nz) || !canStand(mob, nx, sy, nz)) {
+            // The target itself, a churned up column that is not open yet or a gap of its own: there
+            // is nothing to step into and the gap has to be bridged instead.
+            return false;
+        }
+        if (mob.getNavigator().tryMoveToXYZ(nx + 0.5D, sy, nz + 0.5D, 1.0D)) {
+            return true;
+        }
+        // Even the step into the hole was refused (the mob is in the air, the column belongs to
+        // another mob, ...). Reach through the opening and hit the block behind it: from the centre
+        // of the mob that block is barely more than one block away and it is the next one between
+        // the mob and its target.
+        int bx = sx + 2 * xd;
+        int bz = sz + 2 * zd;
+        return tryAttack(mob, bx, sy, bz) || tryAttack(mob, bx, sy + 1, bz);
+    }
+
+    /**
+     * Starts or continues a crossing over the gap ahead.
+     *
+     * <p>Used by the horizontal branches for a gap that is not a liquid column: the block of the
+     * next step is placed on the mob's own level, so a crossing works the same no matter whether the
+     * target stands on the mob's height, one block above or one block below it. Without it an
+     * engineer only bridged a gap on exactly the target's height and stood at the edge in every
+     * other case, because the water branches of the two vertical paths never match a dry gap.</p>
+     *
+     * @return whether the column ahead is a gap and the crossing was driven
+     */
+    private boolean crossGap(EntityLiving mob, MilitiaAttacker state, int sx, int sy, int sz,
+            int xd, int zd) {
+        if (!isBridgeGap(sx + xd, sy, sz + zd)) {
+            return false;
         }
         if (state == null) {
             // API callers that do not track their mobs keep the fire-and-forget behaviour: the
             // block is placed, the movement is left to their own AI.
             bridge(mob, null, sx + xd, sy - 1, sz + zd);
-            return;
+            return true;
         }
-        crossBridge(mob, state, sx, sy, sz, tx, tz);
+        crossBridge(mob, state, sx, sy, sz, xd, zd);
+        return true;
     }
 
     /**
@@ -569,7 +676,7 @@ public class MilitiaDigger extends MilitiaDiggerBase {
      * navigator. The crossing ends as soon as the column ahead is walkable again.</p>
      */
     private void crossBridge(EntityLiving mob, MilitiaAttacker state, int sx, int sy, int sz,
-            int tx, int tz) {
+            int xd, int zd) {
         long now = this.sw.getWorld().getTotalWorldTime();
         if (state.bridgePlaced) {
             if (!isOnBridgeStep(mob, state)) {
@@ -588,13 +695,6 @@ public class MilitiaDigger extends MilitiaDiggerBase {
             state.bridgeStandZ = sz;
         }
 
-        int xd = 0;
-        int zd = 0;
-        if (Math.abs(tx - sx) > Math.abs(tz - sz)) {
-            xd = (tx > sx) ? 1 : -1;
-        } else {
-            zd = (tz > sz) ? 1 : -1;
-        }
         int nx = sx + xd;
         int nz = sz + zd;
 
@@ -725,6 +825,14 @@ public class MilitiaDigger extends MilitiaDiggerBase {
             creeper.ignite();
         }
         return true;
+    }
+
+    /**
+     * @return whether the column holds something the engineer can work on, a block to dig or a gap
+     *         to bridge, instead of plain walkable ground
+     */
+    private boolean isWorkable(int x, int y, int z) {
+        return !isPassable(x, y, z) || isBridgeGap(x, y, z);
     }
 
     /** @return whether a mob of this height fits into the block column starting at {@code y} */

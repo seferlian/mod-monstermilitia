@@ -6,6 +6,7 @@ import java.util.List;
 import com.monstermilitia.MonsterMilitiaConfig;
 import com.monstermilitia.MonsterMilitiaMod;
 import com.monstermilitia.combat.MilitiaCombatItems;
+import com.monstermilitia.combat.MilitiaLineOfFire;
 import com.monstermilitia.equipment.MilitiaEquipment;
 import com.monstermilitia.world.MilitiaWorld;
 import com.monstermilitia.world.MilitiaAttacker;
@@ -24,11 +25,17 @@ import net.minecraft.entity.monster.EntityMob;
 import net.minecraft.entity.monster.EntitySnowman;
 import net.minecraft.entity.passive.EntityAnimal;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.projectile.EntityArrow;
+import net.minecraft.entity.projectile.EntityFireball;
+import net.minecraft.entity.projectile.EntityLlamaSpit;
+import net.minecraft.entity.projectile.EntityThrowable;
 import net.minecraft.init.Blocks;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.RayTraceResult;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
+import net.minecraftforge.event.entity.ProjectileImpactEvent;
 import net.minecraftforge.event.entity.living.LivingAttackEvent;
 import net.minecraftforge.event.entity.living.LivingEvent.LivingUpdateEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
@@ -37,6 +44,7 @@ import net.minecraftforge.event.world.WorldEvent;
 import net.minecraftforge.fml.client.event.ConfigChangedEvent;
 import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.registry.IThrowableEntity;
 
 /**
  * Forge-bus handlers of the mod: entity goal injection, friendly-fire prevention, config reload
@@ -504,6 +512,87 @@ public class MilitiaEvents {
             MilitiaCombatItems.blockHit(mob, event.getSource(), event.getAmount());
             event.setCanceled(true);
         }
+    }
+
+    /**
+     * Friendly fire of the militia ({@code avoid_friendly_fire}), enforced on the projectile itself:
+     * a shot of one attacker that is about to hit another attacker is dropped. The impact is not
+     * processed, so the projectile flies on (see {@code EntityArrow#onUpdate}) - it passes its own
+     * front line and can still reach the target it was aimed at.
+     *
+     * <p>This is the net under the pre-fire check of {@link MilitiaLineOfFire#friendOnLine}: it
+     * catches every projectile the mod does not fire itself, the bow of a skeleton and the fireball
+     * of a blaze included, because those never ask the mod before the shot leaves.</p>
+     */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onProjectileImpact(ProjectileImpactEvent event) {
+        if (!MonsterMilitiaConfig.avoidFriendlyFire || event.isCanceled()
+                || !MonsterMilitiaConfig.isModEnabled()) {
+            return;
+        }
+        Entity projectile = event.getEntity();
+        RayTraceResult ray = event.getRayTraceResult();
+        if (projectile == null || projectile.world == null || projectile.world.isRemote
+                || ray == null || !(ray.entityHit instanceof EntityLiving)) {
+            return;
+        }
+        EntityLivingBase shooter = shooterOf(projectile);
+        if (shooter instanceof EntityLiving && MilitiaLineOfFire.isFriendlyShot(
+                (EntityLiving) shooter, (EntityLiving) ray.entityHit)) {
+            event.setCanceled(true);
+        }
+    }
+
+    /**
+     * The same rule on the damage itself, for the projectiles that never fire a
+     * {@link ProjectileImpactEvent} because they run their own ray trace - the bullets of the NTM
+     * are exactly that. A hit counts as friendly fire when the shooter the damage source belongs to
+     * ({@code getTrueSource()}, which is the shooter for an indirect hit as well) is an attacker of
+     * the militia and the victim is a different one.
+     */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onFriendlyDamage(LivingAttackEvent event) {
+        if (!MonsterMilitiaConfig.avoidFriendlyFire || event.isCanceled()
+                || !MonsterMilitiaConfig.isModEnabled()) {
+            return;
+        }
+        EntityLivingBase victim = event.getEntityLiving();
+        if (!(victim instanceof EntityLiving) || victim.world == null || victim.world.isRemote) {
+            return;
+        }
+        Entity source = event.getSource().getTrueSource();
+        if (!(source instanceof EntityLiving)) {
+            return;
+        }
+        if (MilitiaLineOfFire.isFriendlyShot((EntityLiving) source, (EntityLiving) victim)) {
+            event.setCanceled(true);
+        }
+    }
+
+    /**
+     * @return the living entity a projectile belongs to, {@code null} when it has none or when the
+     *         projectile keeps it private (those are caught by {@link #onFriendlyDamage} instead)
+     */
+    private static EntityLivingBase shooterOf(Entity projectile) {
+        if (projectile instanceof EntityArrow) {
+            Entity shooter = ((EntityArrow) projectile).shootingEntity;
+            return shooter instanceof EntityLivingBase ? (EntityLivingBase) shooter : null;
+        }
+        if (projectile instanceof EntityFireball) {
+            return ((EntityFireball) projectile).shootingEntity;
+        }
+        if (projectile instanceof EntityThrowable) {
+            return ((EntityThrowable) projectile).getThrower();
+        }
+        if (projectile instanceof EntityLlamaSpit) {
+            return ((EntityLlamaSpit) projectile).owner;
+        }
+        // Last resort for the projectiles of other mods.
+        if (projectile instanceof IThrowableEntity) {
+            Entity shooter = ((IThrowableEntity) projectile).getThrower();
+            return shooter instanceof EntityLivingBase ? (EntityLivingBase) shooter : null;
+        }
+        return null;
     }
 
     /**

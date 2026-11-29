@@ -234,9 +234,11 @@ public class MilitiaWorld {
                 removeAttackerAt(i);
                 continue;
             }
-            if (!MonsterMilitiaConfig.isMilitiaAllowed(mob)) {
-                // The layer or dimension was disabled by a reload while the militia was active:
-                // leave this mob to its vanilla AI and stop tracking it.
+            if (mob.isAIDisabled() || !MonsterMilitiaConfig.isMilitiaAllowed(mob)) {
+                // The layer or dimension was disabled by a reload while the militia was active, or
+                // the mob was given {NoAI:1b}: vanilla parks its AI completely
+                // (EntityLiving#isServerWorld), so the militia has to let go of it as well -
+                // otherwise the mod would keep walking, aiming and firing it without any goal.
                 deactivate(mob, state);
                 removeAttackerAt(i);
                 continue;
@@ -286,7 +288,7 @@ public class MilitiaWorld {
             EntityLiving mob = this.attackers.get(i);
             MilitiaAttacker state = this.attackerStates.get(mob);
             if (mob == null || state == null || !state.isValid() || mob.world != this.world
-                    || !MonsterMilitiaConfig.isMilitiaAllowed(mob)) {
+                    || mob.isAIDisabled() || !MonsterMilitiaConfig.isMilitiaAllowed(mob)) {
                 continue;
             }
             EntityLivingBase target = mob.getAttackTarget();
@@ -941,6 +943,10 @@ public class MilitiaWorld {
      *     {@code getPathSearchRange()}, so a partial path usually means "search truncated", not
      *     "blocked". Only a probe that ends within {@link #BLOCKED_PROBE_DISTANCE} blocks of the
      *     mob proves a real obstacle in front of it.</li>
+     *     <li>The path never left the mob's own node: not even one neighbour is walkable, so the mob
+     *     is sealed in. Standing on or right next to the target counts as reached (there is nothing
+     *     to dig through), a diagonal neighbour does not - the corner between it and the target is a
+     *     wall of its own and used to make the engineer stand still in front of a boxed in player.</li>
      * </ul>
      */
     private boolean pathReaches(EntityLiving mob, EntityLivingBase target) {
@@ -955,6 +961,18 @@ public class MilitiaWorld {
                         MathHelper.floor(target.posY), MathHelper.floor(target.posZ));
             }
             return false;
+        }
+        // A probe that never left the mob's own node proves that nothing around the mob is walkable:
+        // the finder had no cell to move to at all, which is exactly what a player sealed in behind
+        // a wall looks like when the mob stands diagonally in front of it. That only counts as
+        // "already there" on the target's node or right next to it - a diagonal neighbour still has
+        // the corner between the two and has to break the closest straight wall first.
+        if (path.getCurrentPathLength() <= 1
+                || (end.x == MathHelper.floor(mob.posX) && end.z == MathHelper.floor(mob.posZ)
+                        && Math.abs(end.y - MathHelper.floor(mob.posY)) <= 1)) {
+            return Math.abs(end.x - MathHelper.floor(target.posX))
+                            + Math.abs(end.z - MathHelper.floor(target.posZ)) <= 1
+                    && Math.abs(end.y - MathHelper.floor(target.getEntityBoundingBox().minY)) <= 1;
         }
         if (Math.abs(end.x - MathHelper.floor(target.posX)) > 1
                 || Math.abs(end.z - MathHelper.floor(target.posZ)) > 1
@@ -1065,7 +1083,11 @@ public class MilitiaWorld {
         if (!MonsterMilitiaConfig.isModEnabled()) {
             return null;
         }
-        if (mob == null || mob.world != this.world || !MonsterMilitiaMod.isIncludedAttacker(mob)
+        // A mob with {NoAI:1b} is not managed at all: vanilla skips its whole AI task machinery
+        // (EntityLiving#isServerWorld), while the mod drives a tracked mob directly - it would keep
+        // aiming, firing and digging without a single task running.
+        if (mob == null || mob.world != this.world || mob.isAIDisabled()
+                || !MonsterMilitiaMod.isIncludedAttacker(mob)
                 || !MonsterMilitiaConfig.isMilitiaAllowed(mob)) {
             return null;
         }

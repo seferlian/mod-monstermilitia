@@ -24,6 +24,12 @@ import net.minecraft.util.math.Vec3d;
  * <p>Only entities the config lists as attackers count as friends ({@code included_attackers} and
  * {@code retaliating_attackers}, {@code excluded_attackers} wins over both). The target itself never
  * counts, so a mob that fights another attacker still fights it.</p>
+ *
+ * <p>The pre-fire check above covers the attacks the mod fires itself. Everything a militia mob
+ * shoots through the ranged AI of its own class - the bow of a skeleton, the fireball of a blaze,
+ * the potion of a witch, a spit, a bullet of an exotic gun the NTM compat does not own - never
+ * passes through it, so the same rule is enforced on the projectile itself
+ * ({@link #isFriendlyShot(EntityLiving, EntityLiving)}).</p>
  */
 public final class MilitiaLineOfFire {
 
@@ -102,8 +108,35 @@ public final class MilitiaLineOfFire {
     }
 
     /** @return whether the entity is one of the attackers the militia manages, so it is a friend */
-    private static boolean isMilitiaMob(EntityLivingBase entity) {
+    public static boolean isMilitiaMob(EntityLivingBase entity) {
         return MonsterMilitiaMod.isIncludedAttacker(entity)
                 || MonsterMilitiaMod.isRetaliatingAttacker(entity);
+    }
+
+    /**
+     * The same rule as {@link #friendOnLine(EntityLiving, EntityLivingBase)}, applied to a shot that
+     * is already on its way: a friend that was hit by a projectile of another attacker of the
+     * militia is not hurt by it ({@code avoid_friendly_fire}).
+     *
+     * <p>Needed for every attack the mod does not fire itself, because those are not checked before
+     * the shot: the ranged AI of the mob (a skeleton keeps the vanilla bow, a blaze throws its own
+     * fireballs) and guns of an edition the compat leaves alone both shoot straight at the target,
+     * whatever stands in between.</p>
+     *
+     * @param shooter the mob the projectile belongs to, {@code null} when it has none
+     * @param victim the entity the projectile would hit
+     * @return whether the hit is friendly fire and has to be dropped
+     */
+    public static boolean isFriendlyShot(EntityLiving shooter, EntityLiving victim) {
+        if (!MonsterMilitiaConfig.avoidFriendlyFire || shooter == null || victim == null
+                || shooter == victim || shooter.world != victim.world) {
+            return false;
+        }
+        if (!isMilitiaMob(shooter) || !isMilitiaMob(victim)) {
+            return false;
+        }
+        // The target itself never counts, so a mob that was ordered to fight another attacker
+        // (attack_other_mobs) still fights it - same exception as in friendOnLine().
+        return shooter.getAttackTarget() != victim;
     }
 }

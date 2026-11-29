@@ -103,7 +103,9 @@ public final class MilitiaPickup {
      */
     private boolean pickUp(EntityItem drop) {
         List<EntityLiving> mobs = this.world.getEntitiesWithinAABB(EntityLiving.class,
-                drop.getEntityBoundingBox().grow(RADIUS), MonsterMilitiaMod::isIncludedAttacker);
+                drop.getEntityBoundingBox().grow(RADIUS),
+                // A mob with {NoAI:1b} is not part of the militia, so it does not loot its gear.
+                mob -> MonsterMilitiaMod.isIncludedAttacker(mob) && !mob.isAIDisabled());
         for (int i = 0, size = mobs.size(); i < size; i++) {
             if (MilitiaEquipment.pickUp(mobs.get(i), drop)) {
                 return true;
